@@ -22,7 +22,7 @@ It stores money as **integer minor units** (no float rounding bugs), guards ever
 - [Money & currencies](#money--currencies)
 - [Limits](#limits)
 - [Overdraft](#overdraft)
-- [Idempotency](#idempotency)
+- [Reference uniqueness](#reference-uniqueness)
 - [Exceptions](#exceptions)
 - [Events](#events)
 - [Configuration](#configuration)
@@ -157,7 +157,7 @@ Wallet::credit(
     causer: auth()->user(),        // optional ?Model
     fee: 2.00,                     // deducted from the credited amount
     description: 'Bank deposit',
-    reference: 'dep_8842',         // optional idempotency key
+    reference: 'dep_8842',         // optional unique key (per wallet)
     extra: ['gateway' => 'meeg'],
 );
 ```
@@ -211,7 +211,7 @@ Wallet::reverse(
 );
 ```
 
-A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits and the overdraft floor** — undoing something must always succeed. A transaction can be reversed **at most once**: reversing it again is **idempotent regardless of the causer** (it replays the original reversal instead of crediting again), so a retry job and a manual admin action can't double-undo it.
+A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits and the overdraft floor** — undoing something must always succeed. A transaction can be reversed **at most once**: it uses a deterministic per-wallet reference (`rev_<id>`), so reversing it again — regardless of the causer — throws `DuplicateReferenceException` instead of crediting back twice, and a retry job and a manual admin action can't double-undo it.
 
 ---
 
@@ -310,20 +310,18 @@ Wallet::debit($line, 200.00); // throws InsufficientBalanceException (would be -
 
 ---
 
-## Idempotency
+## Reference uniqueness
 
-Pass a `reference` to make `credit`/`debit`/`refund` safe to retry. A repeat on the **same wallet** with the same reference returns the original transaction instead of moving money twice:
+Pass a `reference` to give `credit`/`debit`/`refund` a stable, deduplicated key. A reference is **unique per wallet**: reusing one on the same wallet is rejected with a `DuplicateReferenceException` instead of moving money twice:
 
 ```php
-$a = Wallet::credit($wallet, 50.00, reference: 'pay_123');
-$b = Wallet::credit($wallet, 50.00, reference: 'pay_123');
-
-$a->is($b);   // true — credited once
+Wallet::credit($wallet, 50.00, reference: 'pay_123');
+Wallet::credit($wallet, 50.00, reference: 'pay_123'); // throws DuplicateReferenceException
 ```
 
-The reference is **unique per wallet** and the check is **independent of the causer**, so a retry by anyone (a job, then an admin) replays the same transaction. The same reference used on a *different* wallet moves money there independently. It's enforced both by an in-transaction pre-check (inside the wallet lock) and a unique database index `(wallet_id, reference)`.
+The check is **independent of the causer**, so anyone reusing the reference (a retry job, then an admin) is rejected the same way. The same reference used on a *different* wallet moves money there independently. It's enforced both by an in-transaction pre-check (an existence-only query inside the wallet lock) and a unique database index `(wallet_id, reference)` as the race backstop. Catch `DuplicateReferenceException` to make a retry safe — its `getReference()` / `getWallet()` tell you what collided.
 
-Every transaction stores a non-null `reference`: when you don't pass one, the package mints a unique ULID (e.g. `txn_01j…`) so the column doubles as a stable public identifier. Movements without a caller reference are therefore never deduplicated (each is a distinct operation).
+Every transaction stores a non-null `reference`: when you don't pass one, the package mints a unique ULID (e.g. `txn_01j…`) so the column doubles as a stable public identifier. Movements without a caller reference each get a distinct auto-reference, so they never collide.
 
 ---
 
@@ -341,6 +339,7 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `InvalidAmountException` | non-positive / non-finite / non-numeric amount | `getAttemptedAmount()`, `getReason()` |
 | `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
+| `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
 | `MissingDefaultCurrencyException` | a currency was omitted but `config('wallet.default_currency')` is not set | — |
 | `WalletNotFoundException` | `walletOrFail()` finds no wallet | `getHolder()`, `getCurrency()` |
 
@@ -500,7 +499,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 | Table | Purpose |
 | --- | --- |
 | `wallets` | one balance per `(holder, currency)`; `min_balance`, `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
-| `wallet_transactions` | immutable ledger; non-null `reference` (idempotency key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)` |
+| `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)` |
 | `wallet_limits` | debit limit rules (scope + currency + optional type) |
 | `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks |
 | `currencies` | optional; only used by `EloquentCurrencyRepository` |
@@ -532,6 +531,7 @@ vendor/bin/pint --test
 | `UnknownCurrencyException` on `walletOrCreate()` | The currency code isn't in your source | Add it to `config('wallet.currencies')` (or your `currencies` table / custom repository) with its `decimals` and `symbol`. |
 | `InvalidAmountException` | Amount is `0`, negative, non-finite, or a non-numeric string | Pass a positive numeric amount; a `fee` may be `0` but not negative. |
 | `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
+| `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
 | `WalletNotActiveException` | `is_active` is `false` on the wallet | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |

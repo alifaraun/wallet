@@ -2,48 +2,58 @@
 
 namespace Alifaraun\Wallet\Tests\Feature;
 
+use Alifaraun\Wallet\Exceptions\DuplicateReferenceException;
 use Alifaraun\Wallet\Models\WalletTransaction;
 use Alifaraun\Wallet\Tests\TestCase;
 
-class IdempotencyTest extends TestCase
+class ReferenceUniquenessTest extends TestCase
 {
-    public function test_repeating_a_reference_replays_without_double_crediting(): void
+    public function test_reusing_a_reference_on_the_same_wallet_throws(): void
     {
         $causer = $this->makeHolder('causer');
         $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
 
         $first = $this->manager()->credit($wallet, 50.00, 'topup', causer: $causer, reference: 'ref-1');
-        $second = $this->manager()->credit($wallet, 50.00, 'topup', causer: $causer, reference: 'ref-1');
 
-        $this->assertSame($first->getKey(), $second->getKey());
+        try {
+            $this->manager()->credit($wallet, 50.00, 'topup', causer: $causer, reference: 'ref-1');
+            $this->fail('Expected DuplicateReferenceException');
+        } catch (DuplicateReferenceException $e) {
+            $this->assertSame('ref-1', $e->getReference());
+            $this->assertSame($wallet->getKey(), $e->getWallet()?->getKey());
+        }
+
+        // The rejected movement left nothing behind: one transaction, credited once.
         $this->assertSame(1, WalletTransaction::count());
-
-        $wallet->refresh();
-        $this->assertSame(50.0, $wallet->balance); // credited once
+        $this->assertSame($first->getKey(), WalletTransaction::first()->getKey());
+        $this->assertSame(50.0, $wallet->refresh()->balance);
     }
 
-    public function test_same_reference_is_idempotent_regardless_of_causer(): void
+    public function test_duplicate_reference_throws_regardless_of_causer(): void
     {
         // The reference is unique per wallet, so reusing it — even by a different
-        // causer — replays the original transaction rather than moving money twice.
+        // causer — is rejected rather than moving money twice.
         $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
         $causerA = $this->makeHolder('A');
         $causerB = $this->makeHolder('B');
 
-        $a = $this->manager()->credit($wallet, 10.00, causer: $causerA, reference: 'shared');
-        $b = $this->manager()->credit($wallet, 10.00, causer: $causerB, reference: 'shared');
+        $this->manager()->credit($wallet, 10.00, causer: $causerA, reference: 'shared');
 
-        $this->assertSame($a->getKey(), $b->getKey());
+        try {
+            $this->manager()->credit($wallet, 10.00, causer: $causerB, reference: 'shared');
+            $this->fail('Expected DuplicateReferenceException');
+        } catch (DuplicateReferenceException $e) {
+            $this->assertSame('shared', $e->getReference());
+        }
+
         $this->assertSame(1, WalletTransaction::count());
-
-        $wallet->refresh();
-        $this->assertSame(10.0, $wallet->balance);
+        $this->assertSame(10.0, $wallet->refresh()->balance);
     }
 
-    public function test_same_reference_on_different_wallets_credits_each_independently(): void
+    public function test_same_reference_on_different_wallets_is_allowed(): void
     {
-        // Idempotency is scoped to the wallet: reusing a reference on another
-        // wallet moves money there too, rather than replaying the first.
+        // Uniqueness is scoped to the wallet: reusing a reference on another wallet
+        // moves money there independently rather than colliding.
         $causer = $this->makeHolder('causer');
         $holder = $this->makeHolder('holder');
         $usd = $this->manager()->createWallet($holder, 'USD');

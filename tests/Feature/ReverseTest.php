@@ -3,6 +3,7 @@
 namespace Alifaraun\Wallet\Tests\Feature;
 
 use Alifaraun\Wallet\Enums\TransactionType;
+use Alifaraun\Wallet\Exceptions\DuplicateReferenceException;
 use Alifaraun\Wallet\Models\WalletTransaction;
 use Alifaraun\Wallet\Tests\TestCase;
 
@@ -43,25 +44,32 @@ class ReverseTest extends TestCase
         $this->assertSame(TransactionType::REVERSE->value, $reversal->type);
     }
 
-    public function test_reversing_the_same_transaction_twice_is_idempotent(): void
+    public function test_reversing_the_same_transaction_twice_throws(): void
     {
         $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
         $this->manager()->credit($wallet, 100.00);
         $debit = $this->manager()->debit($wallet, 30.00);
 
         $first = $this->manager()->reverse($debit);
-        $second = $this->manager()->reverse($debit);
 
-        $this->assertSame($first->getKey(), $second->getKey()); // replayed, not re-applied
+        // The deterministic 'rev_<id>' reference is unique per wallet, so a second
+        // reverse hits the duplicate-reference guard instead of crediting again.
+        try {
+            $this->manager()->reverse($debit);
+            $this->fail('Expected DuplicateReferenceException');
+        } catch (DuplicateReferenceException $e) {
+            $this->assertSame('rev_'.$debit->getKey(), $e->getReference());
+        }
 
         $wallet->refresh();
         $this->assertSame(100.0, $wallet->balance); // credited back once, not twice
         $this->assertSame(1, WalletTransaction::where('type', TransactionType::REVERSE->value)->count());
+        $this->assertSame($first->getKey(), WalletTransaction::where('type', TransactionType::REVERSE->value)->first()->getKey());
     }
 
-    public function test_reverse_is_idempotent_even_across_different_causers(): void
+    public function test_reverse_twice_throws_even_across_different_causers(): void
     {
-        // A reversal undoes a specific transaction; it must happen at most once,
+        // A reversal undoes a specific transaction; it can happen at most once,
         // regardless of who triggers it (e.g. a retry job vs. a manual admin).
         $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
         $this->manager()->credit($wallet, 100.00);
@@ -70,13 +78,16 @@ class ReverseTest extends TestCase
         $causerA = $this->makeHolder('A');
         $causerB = $this->makeHolder('B');
 
-        $first = $this->manager()->reverse($debit, causer: $causerA);
-        $second = $this->manager()->reverse($debit, causer: $causerB);
+        $this->manager()->reverse($debit, causer: $causerA);
 
-        $this->assertSame($first->getKey(), $second->getKey()); // replayed the first reversal
+        $this->expectException(DuplicateReferenceException::class);
 
-        $wallet->refresh();
-        $this->assertSame(100.0, $wallet->balance); // credited back exactly once
-        $this->assertSame(1, WalletTransaction::where('type', TransactionType::REVERSE->value)->count());
+        try {
+            $this->manager()->reverse($debit, causer: $causerB);
+        } finally {
+            $wallet->refresh();
+            $this->assertSame(100.0, $wallet->balance); // credited back exactly once
+            $this->assertSame(1, WalletTransaction::where('type', TransactionType::REVERSE->value)->count());
+        }
     }
 }

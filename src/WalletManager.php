@@ -11,6 +11,7 @@ use Alifaraun\Wallet\Events\TransactionRecorded;
 use Alifaraun\Wallet\Events\WalletCreated;
 use Alifaraun\Wallet\Exceptions\CurrencyMismatchException;
 use Alifaraun\Wallet\Exceptions\DailyLimitExceededException;
+use Alifaraun\Wallet\Exceptions\DuplicateReferenceException;
 use Alifaraun\Wallet\Exceptions\InvalidAmountException;
 use Alifaraun\Wallet\Exceptions\InvalidAttributeException;
 use Alifaraun\Wallet\Exceptions\MissingDefaultCurrencyException;
@@ -155,11 +156,10 @@ class WalletManager
 
         // Opposite direction; corrections bypass limits and the balance floor.
         // The deterministic reference 'rev_<id>' is unique per wallet, so it
-        // identifies the one allowed reversal of that transaction. Idempotency is
-        // keyed on (wallet, reference) — independent of the causer — and the
-        // pre-check runs inside the wallet's FOR UPDATE lock, so reversing the same
-        // transaction again (even by a different causer) replays the original
-        // reversal instead of re-crediting.
+        // identifies the one allowed reversal of that transaction: a second reverse
+        // (even by a different causer) hits the per-wallet uniqueness check inside
+        // the FOR UPDATE lock and throws DuplicateReferenceException rather than
+        // re-crediting.
         return $this->applyMovement($wallet, !$transaction->debit, $amount, 0.0, TransactionType::REVERSE, $transaction, $causer, $description ?? "Reversal of transaction #{$transaction->getKey()}", 'rev_'.$transaction->getKey(), $extra, false, false);
     }
 
@@ -212,10 +212,13 @@ class WalletManager
 
             $locked->checkActive();
 
-            // Idempotency: a caller-supplied reference is unique per wallet, so a
-            // retry replays the original transaction instead of moving money again.
-            if ($reference !== null && $existing = $this->findByReference($locked, $reference)) {
-                return $existing;
+            // Uniqueness: a reference is unique per wallet, so reusing one is
+            // rejected outright. The check runs inside the wallet's FOR UPDATE lock
+            // (which serializes movements on this wallet) and uses the
+            // (wallet_id, reference) unique index via an existence-only query, so it
+            // neither full-scans nor hydrates the existing row.
+            if ($reference !== null && $this->referenceExists($locked, $reference)) {
+                throw DuplicateReferenceException::for($locked, $reference);
             }
 
             $currency = $locked->currency;
@@ -286,10 +289,13 @@ class WalletManager
         try {
             $txn->save();
         } catch (QueryException $e) {
-            // Idempotency backstop: a concurrent insert with the same caller
-            // reference won the unique (wallet_id, reference) index.
-            if ($isIdempotencyKey && $existing = $this->findByReference($wallet, $reference)) {
-                return $existing;
+            // Uniqueness backstop for the race the in-transaction pre-check can't
+            // see: a concurrent insert won the (wallet_id, reference) unique index
+            // with the same caller reference. Surface it as a clear duplicate rather
+            // than a raw DB error. (Auto-generated ULIDs don't take this branch — a
+            // collision there is genuinely exceptional, so the original error stands.)
+            if ($isIdempotencyKey && $this->referenceExists($wallet, $reference)) {
+                throw DuplicateReferenceException::for($wallet, $reference);
             }
             throw $e;
         }
@@ -366,11 +372,12 @@ class WalletManager
      | ---------------------------------------------------------------------- */
 
     /**
-     * Find an existing transaction by its idempotency reference. Scoped to the
-     * wallet (the reference is unique per wallet) and independent of the causer,
-     * so a retry by anyone replays the same transaction.
+     * Whether this wallet already has a transaction with the given reference.
+     * Scoped to the wallet (the reference is unique per wallet) and resolved with
+     * an existence-only query (`SELECT 1 ... LIMIT 1`) that rides the
+     * (wallet_id, reference) unique index — no full scan, no row hydration.
      */
-    protected function findByReference(Wallet $wallet, string $reference): ?WalletTransaction
+    protected function referenceExists(Wallet $wallet, string $reference): bool
     {
         /** @var class-string<WalletTransaction> $model */
         $model = config('wallet.models.transaction', WalletTransaction::class);
@@ -378,7 +385,7 @@ class WalletManager
         return $model::query()
             ->where('wallet_id', $wallet->getKey())
             ->where('reference', $reference)
-            ->first();
+            ->exists();
     }
 
     /**

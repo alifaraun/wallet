@@ -27,20 +27,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `InvalidAttributeException` — caller-supplied strings (`reference`, `type`, `description`, wallet
   `name`/`ref`) are length-checked up front, so an over-long value throws a typed exception instead of
   surfacing as a raw database error.
+- `DuplicateReferenceException` — reusing a `reference` already present on a wallet is now rejected with a
+  typed exception (carrying `getReference()` / `getWallet()`) instead of silently replaying. Enforced by an
+  existence-only pre-check inside the wallet lock and the `(wallet_id, reference)` unique index as a race
+  backstop.
 
 ### Changed
 
 - Renamed the transaction `merchant_reference` column/argument to **`reference`**, made it **non-null**
   and **unique per wallet** (`(wallet_id, reference)`). When no reference is supplied, a unique ULID is
-  generated, so every transaction has a stable public identifier. Idempotency is now keyed on
-  `(wallet, reference)` — **independent of the causer**.
+  generated, so every transaction has a stable public identifier. Reusing a reference on a wallet is
+  **rejected** (`DuplicateReferenceException`) — **independent of the causer** — rather than replaying.
+- A transaction can be reversed **at most once**: `reverse()` uses a deterministic per-wallet reference
+  (`rev_<id>`), so a second reverse — regardless of the causer — throws `DuplicateReferenceException`
+  instead of crediting back twice.
 
 ### Fixed
 
-- `reverse()` is now idempotent on the **original transaction** regardless of the causer (a transaction
-  can be reversed at most once); previously two reversals with different causers double-credited.
-- Reusing an idempotency reference on a second wallet now moves money there independently; previously it
-  silently returned the first wallet's transaction without crediting. The new non-null `(wallet_id,
-  reference)` unique index also closes the NULL-causer gap in the old composite index.
+- The unique `(wallet_id, reference)` index closes the NULL-causer gap that the old composite index on
+  `(merchant_reference, causer_type, causer_id)` left open.
 - Nested transactions (transfer legs) no longer multiply `transaction_attempts` retries; the outermost
   transaction owns the deadlock retry.
