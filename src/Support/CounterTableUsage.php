@@ -1,0 +1,60 @@
+<?php
+
+namespace Alifaraun\Wallet\Support;
+
+use Alifaraun\Wallet\Contracts\DailyUsageTracker;
+use Alifaraun\Wallet\Models\Wallet;
+use Alifaraun\Wallet\Models\WalletDailyUsage;
+use Illuminate\Support\Carbon;
+
+/**
+ * O(1) daily totals via the wallet_daily_usage table. One running counter per
+ * (wallet, day, direction), maintained inside the wallet's FOR UPDATE
+ * transaction via a lock-protected read-modify-write (portable across
+ * MySQL/MariaDB/Postgres — no DB-specific upsert syntax).
+ */
+class CounterTableUsage implements DailyUsageTracker
+{
+    public function total(Wallet $wallet, bool $debit): int
+    {
+        $row = $this->model()::query()
+            ->where('wallet_id', $wallet->getKey())
+            ->where('usage_date', $this->today())
+            ->where('direction', $this->direction($debit))
+            ->first();
+
+        return (int) ($row?->getRawOriginal('total') ?? 0);
+    }
+
+    public function record(Wallet $wallet, bool $debit, int $minorAmount): void
+    {
+        /** @var WalletDailyUsage $row */
+        $row = $this->model()::query()->firstOrCreate([
+            'wallet_id' => $wallet->getKey(),
+            'usage_date' => $this->today(),
+            'direction' => $this->direction($debit),
+        ], ['total' => 0], );
+
+        $row->increment('total', $minorAmount);
+    }
+
+    protected function direction(bool $debit): string
+    {
+        return $debit ? 'debit' : 'credit';
+    }
+
+    protected function today(): string
+    {
+        $tz = config('wallet.daily_window_timezone') ?: config('app.timezone', 'UTC');
+
+        return Carbon::now($tz)->toDateString();
+    }
+
+    /**
+     * @return class-string<WalletDailyUsage>
+     */
+    protected function model(): string
+    {
+        return config('wallet.models.daily_usage', WalletDailyUsage::class);
+    }
+}

@@ -1,0 +1,148 @@
+<?php
+
+use Alifaraun\Wallet\Models\Wallet;
+use Alifaraun\Wallet\Models\WalletDailyUsage;
+use Alifaraun\Wallet\Models\WalletLimit;
+use Alifaraun\Wallet\Models\WalletTransaction;
+use Alifaraun\Wallet\Repositories\ConfigCurrencyRepository;
+use Alifaraun\Wallet\Support\CounterTableUsage;
+use Alifaraun\Wallet\Support\DefaultLimitResolver;
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Transaction retry attempts
+    |--------------------------------------------------------------------------
+    |
+    | Passed to DB::transaction($callback, $attempts). Laravel auto-retries the
+    | whole closure on deadlock / lock-wait. Bump to 3-5 under heavy contention
+    | on hot wallets.
+    |
+    */
+
+    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 1),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Eloquent models
+    |--------------------------------------------------------------------------
+    |
+    | Override any of these with your own subclass to add columns/behaviour
+    | without forking the package.
+    |
+    */
+
+    'models' => [
+        'wallet' => Wallet::class,
+        'transaction' => WalletTransaction::class,
+        'limit' => WalletLimit::class,
+        'daily_usage' => WalletDailyUsage::class,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Currency repository
+    |--------------------------------------------------------------------------
+    |
+    | Resolves a currency code to its decimal precision / symbol / existence.
+    | Default reads the 'currencies' array below (zero tables). Swap to
+    | EloquentCurrencyRepository::class to read the package's currencies table,
+    | or bind your own implementation of the CurrencyRepository contract.
+    |
+    */
+
+    'currency_repository' => ConfigCurrencyRepository::class,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Default currency
+    |--------------------------------------------------------------------------
+    |
+    | REQUIRED. Used whenever a currency is omitted (e.g. $holder->wallet() or
+    | walletOrCreate() with no code). There is intentionally NO hardcoded
+    | fallback: you must set this — via WALLET_DEFAULT_CURRENCY in your .env or
+    | by editing the value below — to a code present in the 'currencies' list (or
+    | your currency source). Leaving it empty throws MissingDefaultCurrencyException
+    | the first time a currency is defaulted, so misconfiguration surfaces loudly
+    | instead of silently picking a currency you didn't intend.
+    |
+    */
+
+    'default_currency' => env('WALLET_DEFAULT_CURRENCY'),
+
+    'currencies' => [
+        'USD' => ['decimals' => 2, 'symbol' => '$'],
+        'EUR' => ['decimals' => 2, 'symbol' => '€'],
+        'GBP' => ['decimals' => 2, 'symbol' => '£'],
+        'LYD' => ['decimals' => 3, 'symbol' => 'ل.د'],
+        'USDT' => ['decimals' => 6, 'symbol' => '₮'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Limit resolution
+    |--------------------------------------------------------------------------
+    |
+    | The debit limit resolver walks the wallet_limits override hierarchy. The
+    | daily usage tracker answers "how much has this wallet moved today?" -
+    | CounterTableUsage is O(1) (recommended), LedgerSumUsage is a zero-extra-
+    | table SUM() fallback for low traffic.
+    |
+    */
+
+    'limit_resolver' => DefaultLimitResolver::class,
+
+    'daily_usage' => CounterTableUsage::class,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Limits
+    |--------------------------------------------------------------------------
+    |
+    | All values are positive major-unit numbers, or null = unlimited.
+    |
+    | debit.*  - last-resort fallback used only when no wallet_limits DB row
+    |            matches a debit at all.
+    | credit.* - the SOLE authority for credit limits (no DB table, no
+    |            overrides), keyed by currency with a 'default' fallback.
+    |
+    */
+
+    'limits' => [
+
+        'debit' => [
+            'default_min' => null,
+            'default_max' => null,
+            'daily_default_min' => null,
+            'daily_default_max' => null,
+        ],
+
+        'credit' => [
+            'default' => [
+                'min' => null,
+                'max' => null,
+                'daily_min' => null,
+                'daily_max' => null,
+            ],
+        ],
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Misc
+    |--------------------------------------------------------------------------
+    */
+
+    // Prefix for auto-generated wallet refs and transaction references (the
+    // latter is used only when a movement is made without a caller-supplied
+    // idempotency reference).
+    'ref_prefix' => env('WALLET_REF_PREFIX', 'wlt_'),
+
+    'transaction_ref_prefix' => env('WALLET_TRANSACTION_REF_PREFIX', 'txn_'),
+
+    // Timezone used for the calendar-day boundary of daily limits.
+    'daily_window_timezone' => env('WALLET_DAILY_TIMEZONE', config('app.timezone', 'UTC')),
+
+];

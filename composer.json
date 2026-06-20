@@ -1,0 +1,56 @@
+{
+    "name": "alifaraun/wallet",
+    "description": "Multi-currency, limit-aware wallet/ledger package for Laravel.",
+    "keywords": ["laravel", "wallet", "ledger", "balance", "multi-currency", "transactions"],
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Ali Faraun",
+            "email": "ali1996426@hotmail.com"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "illuminate/contracts": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/database": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/support": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/events": "^10.0|^11.0|^12.0|^13.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^8.0|^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^10.5|^11.0|^12.0",
+        "larastan/larastan": "^2.9|^3.0",
+        "laravel/pint": "^1.13"
+    },
+    "autoload": {
+        "psr-4": {
+            "Alifaraun\\Wallet\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Alifaraun\\Wallet\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Alifaraun\\Wallet\\WalletServiceProvider"
+            ],
+            "aliases": {
+                "Wallet": "Alifaraun\\Wallet\\Facades\\Wallet"
+            }
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse",
+        "format": "pint"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
