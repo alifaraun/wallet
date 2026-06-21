@@ -14,6 +14,7 @@ use Alifaraun\Wallet\Exceptions\DailyLimitExceededException;
 use Alifaraun\Wallet\Exceptions\DuplicateReferenceException;
 use Alifaraun\Wallet\Exceptions\InvalidAmountException;
 use Alifaraun\Wallet\Exceptions\InvalidAttributeException;
+use Alifaraun\Wallet\Exceptions\InvalidOperationException;
 use Alifaraun\Wallet\Exceptions\MissingDefaultCurrencyException;
 use Alifaraun\Wallet\Exceptions\TransactionLimitExceededException;
 use Alifaraun\Wallet\Exceptions\UnknownCurrencyException;
@@ -77,6 +78,13 @@ class WalletManager
 
         $this->guardLength('name', $name, static::WALLET_NAME_MAX_LENGTH);
         $this->guardLength('ref', $ref, static::WALLET_REF_MAX_LENGTH);
+
+        // min_balance may be negative (overdraft) so it bypasses validateAmount's
+        // positivity rule, but it must still be a finite number — otherwise an
+        // INF/NAN floor would be silently cast to 0 minor units.
+        if (!is_finite($minBalance)) {
+            throw InvalidAmountException::notFinite($minBalance);
+        }
 
         if ($existing = $this->findWallet($holder, $currency)) {
             return $existing;
@@ -164,18 +172,41 @@ class WalletManager
     }
 
     /**
+     * Move funds between two same-currency wallets in one atomic transaction.
+     *
+     * The optional `fee` is charged to the sender on top of the amount: the
+     * sender's wallet loses `amount + fee` while the receiver gains the full
+     * `amount`. The fee leaves the system (it is not credited anywhere) — model a
+     * processor/service cut this way, or pass `fee: 0` for a 1:1 move.
+     *
+     * Pass `reference` to make the transfer idempotent: it keys the debit leg on
+     * `$from` (and the credit leg on `$to`), so a replayed transfer with the same
+     * reference hits the per-wallet uniqueness guard on the sender and rolls the
+     * whole transfer back with DuplicateReferenceException instead of moving money
+     * twice. Both legs share the reference, so it also doubles as a lookup key for
+     * the pair.
+     *
      * @return array{0: WalletTransaction, 1: WalletTransaction}
      */
-    public function transfer(Wallet $from, Wallet $to, int|float|string $amount, ?Model $causer = null, int|float|string $fee = 0.0, ?string $description = null, array $extra = []): array
+    public function transfer(Wallet $from, Wallet $to, int|float|string $amount, ?Model $causer = null, int|float|string $fee = 0.0, ?string $description = null, ?string $reference = null, array $extra = []): array
     {
         if ($from->currency !== $to->currency) {
             throw new CurrencyMismatchException($from->currency, $to->currency);
         }
 
+        if ($from->is($to)) {
+            throw InvalidOperationException::sameWalletTransfer($from->getKey());
+        }
+
+        // Fail fast on bad input before acquiring any row locks.
+        $this->validateAmount($amount);
+        $this->validateAmount($fee, allowZero: true);
+        $this->guardLength('reference', $reference, static::REFERENCE_MAX_LENGTH);
+
         /** @var class-string<Wallet> $model */
         $model = config('wallet.models.wallet', Wallet::class);
 
-        return DB::transaction(function () use ($from, $to, $amount, $causer, $fee, $description, $extra, $model) {
+        return DB::transaction(function () use ($from, $to, $amount, $causer, $fee, $description, $reference, $extra, $model) {
             // Lock both rows up front in deterministic id order to avoid deadlocks.
             $model::query()
                 ->whereIn('id', [$from->getKey(), $to->getKey()])
@@ -183,9 +214,9 @@ class WalletManager
                 ->lockForUpdate()
                 ->get();
 
-            $debit = $this->applyMovement($from, true, $amount, $fee, TransactionType::TRANSFER_OUT, $to, $causer, $description ?? "Transfer to wallet {$to->ref}", null, $extra, true, true);
+            $debit = $this->applyMovement($from, true, $amount, $fee, TransactionType::TRANSFER_OUT, $to, $causer, $description ?? "Transfer to wallet {$to->ref}", $reference, $extra, true, true);
 
-            $credit = $this->applyMovement($to, false, $amount, 0.0, TransactionType::TRANSFER_IN, $from, $causer, $description ?? "Transfer from wallet {$from->ref}", null, $extra, true, true);
+            $credit = $this->applyMovement($to, false, $amount, 0.0, TransactionType::TRANSFER_IN, $from, $causer, $description ?? "Transfer from wallet {$from->ref}", $reference, $extra, true, true);
 
             return [$debit, $credit];
         }, $this->attempts());
@@ -224,6 +255,19 @@ class WalletManager
             $currency = $locked->currency;
             $amountMinor = Money::toMinor($amount, $currency);
             $feeMinor = Money::toMinor($fee, $currency);
+
+            if (!$debit && $feeMinor > $amountMinor) {
+                throw InvalidAmountException::feeExceedsAmount(
+                    Money::toMajor($amountMinor, $currency),
+                    Money::toMajor($feeMinor, $currency)
+                );
+            }
+
+            // Magnitude is the wallet's actual balance impact, which is what
+            // limits are checked against: a debit moves amount + fee out, a credit
+            // moves amount - fee in. So a fee can push a debit over its max bound
+            // or pull a credit under its min bound — limits govern the net movement,
+            // not the bare amount.
             $signedMinor = $debit ? -($amountMinor + $feeMinor) : ($amountMinor - $feeMinor);
             $magnitude = abs($signedMinor);
 
@@ -287,7 +331,7 @@ class WalletManager
         ]);
 
         try {
-            $txn->save();
+            $model::scopedMutation(fn () => $txn->save());
         } catch (QueryException $e) {
             // Uniqueness backstop for the race the in-transaction pre-check can't
             // see: a concurrent insert won the (wallet_id, reference) unique index
@@ -321,9 +365,10 @@ class WalletManager
         $current = $this->usage->total($wallet, true);
         $projected = $current + $magnitude;
 
-        if ($res->dailyMin !== null && $projected < $res->dailyMin) {
-            $this->breachDaily($wallet, $magnitude, $current, 'min', $res->dailyMinRule);
+        if ($res->dailyMin !== null) {
+            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'debit');
         }
+
         if ($res->dailyMax !== null && $projected > $res->dailyMax) {
             $this->breachDaily($wallet, $magnitude, $current, 'max', $res->dailyMaxRule);
         }
@@ -343,9 +388,10 @@ class WalletManager
         $current = $this->usage->total($wallet, false);
         $projected = $current + $magnitude;
 
-        if ($bounds['daily_min'] !== null && $projected < $bounds['daily_min']) {
-            $this->breachDaily($wallet, $magnitude, $current, 'min', null);
+        if ($bounds['daily_min'] !== null) {
+            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'credit');
         }
+
         if ($bounds['daily_max'] !== null && $projected > $bounds['daily_max']) {
             $this->breachDaily($wallet, $magnitude, $current, 'max', null);
         }

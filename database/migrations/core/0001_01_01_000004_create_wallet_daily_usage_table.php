@@ -10,9 +10,11 @@ return new class extends Migration
     {
         Schema::create('wallet_daily_usage', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('wallet_id')->constrained('wallets')->cascadeOnDelete();
+            // RESTRICT, not CASCADE: keep wallet deletion a deliberate act that
+            // can't silently drop accrued usage rows behind the immutability guard.
+            $table->foreignId('wallet_id')->constrained('wallets')->restrictOnDelete();
             $table->date('usage_date');
-            $table->string('direction', 6); // 'credit' | 'debit'
+            $table->string('direction', 6);
             $table->bigInteger('total')->default(0);
             $table->timestamps();
 

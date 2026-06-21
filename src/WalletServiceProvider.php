@@ -43,7 +43,10 @@ class WalletServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $coreMigrations = __DIR__.'/../database/migrations/core';
+        $optionalCurrencyMigrations = __DIR__.'/../database/migrations/optional';
+
+        $this->loadMigrationsFrom($coreMigrations);
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
@@ -51,8 +54,12 @@ class WalletServiceProvider extends ServiceProvider
             ], 'wallet-config');
 
             $this->publishes([
-                __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
+                $coreMigrations => $this->app->databasePath('migrations'),
             ], 'wallet-migrations');
+
+            $this->publishes([
+                $optionalCurrencyMigrations => $this->app->databasePath('migrations'),
+            ], 'wallet-currency-migrations');
         }
     }
 }

@@ -37,4 +37,22 @@ class ConfigCurrencyRepositoryTest extends TestCase
 
         $this->repo()->decimals('XXX');
     }
+
+    public function test_throws_when_decimals_is_missing_from_a_currency_entry(): void
+    {
+        // A known code with a malformed entry must fail loudly, not silently
+        // resolve to 0 decimals and corrupt amounts.
+        config()->set('wallet.currencies.BAD', ['symbol' => 'B']);
+
+        $this->expectException(\RuntimeException::class);
+        $this->repo()->decimals('BAD');
+    }
+
+    public function test_throws_when_decimals_is_negative(): void
+    {
+        config()->set('wallet.currencies.NEG', ['decimals' => -1, 'symbol' => 'N']);
+
+        $this->expectException(\RuntimeException::class);
+        $this->repo()->decimals('NEG');
+    }
 }

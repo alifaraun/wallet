@@ -25,39 +25,53 @@ class DefaultLimitResolver implements LimitResolver
         /** @var class-string<WalletLimit> $model */
         $model = config('wallet.models.limit', WalletLimit::class);
 
+        $walletKey = $wallet->getKey();
+        $holderType = $wallet->holder_type;
+
+        // Fetch every candidate row across all three tiers in one query (instead of
+        // up to three sequential round-trips), then pick the most-specific tier in
+        // PHP. Ordering is applied once and preserved when partitioning.
+        $rows = $model::query()
+            ->where('is_active', true)
+            ->where('currency', $currency)
+            ->where(function ($q) use ($typeValue) {
+                $q->whereNull('type');
+                if ($typeValue !== null) {
+                    $q->orWhere('type', $typeValue);
+                }
+            })
+            ->where(function ($q) use ($walletKey, $holderType) {
+                // Tier 1: this wallet's own rows. Tier 2/3: non-wallet rows whose
+                // holder_type matches this holder, or is null (applies to all).
+                $q->where('wallet_id', $walletKey)
+                    ->orWhere(function ($q2) use ($holderType) {
+                        $q2->whereNull('wallet_id')
+                            ->where(function ($q3) use ($holderType) {
+                                $q3->whereNull('holder_type')
+                                    ->orWhere('holder_type', $holderType);
+                            });
+                    });
+            })
+            ->orderByDesc('priority')
+            ->orderByDesc('id')
+            ->get();
+
+        if ($rows->isEmpty()) {
+            return $this->configFallback($currency);
+        }
+
+        // Most-specific-first: specific wallet -> holder-type default -> global
+        // default. The first non-empty tier wins outright (tiers do not blend).
         $tiers = [
-            // specific wallet
-            fn () => $model::query()
-                ->where('wallet_id', $wallet->getKey()),
-            // holder-type default (not wallet-specific)
-            fn () => $model::query()
-                ->whereNull('wallet_id')
-                ->where('holder_type', $wallet->holder_type),
-            // global default
-            fn () => $model::query()
-                ->whereNull('wallet_id')
-                ->whereNull('holder_type'),
+            $rows->filter(fn (WalletLimit $r) => $r->wallet_id !== null),
+            $rows->filter(fn (WalletLimit $r) => $r->wallet_id === null && $r->holder_type !== null),
+            $rows->filter(fn (WalletLimit $r) => $r->wallet_id === null && $r->holder_type === null),
         ];
 
         foreach ($tiers as $tier) {
-            $rows = $tier()
-                ->where('is_active', true)
-                ->where('currency', $currency)
-                ->where(function ($q) use ($typeValue) {
-                    $q->whereNull('type');
-                    if ($typeValue !== null) {
-                        $q->orWhere('type', $typeValue);
-                    }
-                })
-                ->orderByDesc('priority')
-                ->orderByDesc('id')
-                ->get();
-
-            if ($rows->isEmpty()) {
-                continue;
+            if ($tier->isNotEmpty()) {
+                return $this->mergeTier($tier->values(), $typeValue);
             }
-
-            return $this->mergeTier($rows, $typeValue);
         }
 
         return $this->configFallback($currency);

@@ -101,6 +101,9 @@ return [
     |--------------------------------------------------------------------------
     |
     | All values are positive major-unit numbers, or null = unlimited.
+    | Daily maximums are enforced. Daily minimums are reserved for future use
+    | and currently rejected if configured so unsupported policy does not fail
+    | silently at runtime.
     |
     | debit.*  - last-resort fallback used only when no wallet_limits DB row
     |            matches a debit at all.

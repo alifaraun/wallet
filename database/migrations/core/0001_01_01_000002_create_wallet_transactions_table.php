@@ -10,7 +10,11 @@ return new class extends Migration
     {
         Schema::create('wallet_transactions', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('wallet_id')->constrained('wallets')->cascadeOnDelete();
+            // RESTRICT, not CASCADE: a DB-level cascade bypasses the model's
+            // immutability guard and would silently destroy the ledger when a
+            // wallet is deleted. Deactivate wallets (is_active = false) instead of
+            // deleting them; a deliberate hard-delete must clear history first.
+            $table->foreignId('wallet_id')->constrained('wallets')->restrictOnDelete();
             $table->string('currency', 10);
             $table->bigInteger('amount');
             $table->bigInteger('fee')->default(0);
@@ -20,9 +24,6 @@ return new class extends Migration
             $table->string('type', 50);
             $table->boolean('debit');
             $table->string('description')->nullable();
-            // Idempotency key + stable public id. Caller-supplied when retrying an
-            // operation, otherwise an auto-generated ULID (`txn_…`, ~30 chars).
-            // Always non-null; unique per wallet.
             $table->string('reference', 64);
             $table->json('extra')->nullable();
             $table->nullableMorphs('operation');

@@ -1,0 +1,14 @@
+# Keep the Composer dist tarball lean: dev-only paths are excluded from
+# `composer require` downloads but remain in the git repo.
+/.github            export-ignore
+/tests              export-ignore
+/.gitattributes     export-ignore
+/.gitignore         export-ignore
+/.editorconfig      export-ignore
+/phpunit.xml.dist   export-ignore
+/phpstan.neon.dist  export-ignore
+/pint.json          export-ignore
+/CLAUDE.md          export-ignore
+
+# Normalize line endings.
+* text=auto

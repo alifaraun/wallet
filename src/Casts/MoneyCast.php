@@ -2,6 +2,7 @@
 
 namespace Alifaraun\Wallet\Casts;
 
+use Alifaraun\Wallet\Exceptions\MissingCurrencyContextException;
 use Alifaraun\Wallet\Support\Money;
 use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Database\Eloquent\Model;
@@ -11,9 +12,11 @@ use Illuminate\Database\Eloquent\Model;
  * model's own `currency` attribute to determine the decimal precision.
  *
  * Reads `currency` from the raw $attributes array, so it is independent of
- * attribute hydration order on get(). On set(), it tolerates currency not yet
- * being present (returns the raw integer untouched in that edge case — the
- * WalletManager writes integer columns directly and never relies on this path).
+ * attribute hydration order. If `currency` is absent on either get() or set(),
+ * the precision is unknowable, so it throws MissingCurrencyContextException
+ * rather than guessing — e.g. partially selecting a money column without its
+ * currency. (The WalletManager writes integer columns directly via setMoneyMinor
+ * /setBalanceMinor and never relies on this cast for its own writes.)
  *
  * @implements CastsAttributes<float|null, float|int|string|null>
  */
@@ -33,7 +36,7 @@ class MoneyCast implements CastsAttributes
         $currency = $attributes[$this->currencyKey] ?? null;
 
         if ($currency === null) {
-            return (float) $value;
+            throw MissingCurrencyContextException::forModel($model, $key, $this->currencyKey);
         }
 
         return Money::toMajor((int) $value, $currency);
@@ -52,8 +55,7 @@ class MoneyCast implements CastsAttributes
         $currency = $attributes[$this->currencyKey] ?? $model->getAttribute($this->currencyKey);
 
         if ($currency === null) {
-            // No currency context yet; store the value as-is (already minor units).
-            return [$key => (int) $value];
+            throw MissingCurrencyContextException::forModel($model, $key, $this->currencyKey);
         }
 
         return [$key => Money::toMinor($value, $currency)];

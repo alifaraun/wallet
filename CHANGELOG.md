@@ -31,8 +31,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   typed exception (carrying `getReference()` / `getWallet()`) instead of silently replaying. Enforced by an
   existence-only pre-check inside the wallet lock and the `(wallet_id, reference)` unique index as a race
   backstop.
+- `transfer()` now accepts an optional `reference` (idempotency key). It keys both legs, so a replayed
+  transfer is rejected at the sender with `DuplicateReferenceException` and the whole transfer rolls back
+  instead of moving money twice.
+- `Money::toMinor()` now rejects amounts that would overflow the integer minor-unit range with
+  `InvalidAmountException` instead of silently wrapping/zeroing at the float→int cast.
+- `ConfigCurrencyRepository` now validates each currency's `decimals` (non-negative integer) and throws a
+  clear error on a malformed entry instead of letting `(int) null` resolve to `0` and corrupt amounts.
+- `createWallet()` now rejects a non-finite `minBalance` with `InvalidAmountException` (a negative floor is
+  still allowed for overdraft).
 
 ### Changed
+
+- **Foreign keys on `wallet_transactions.wallet_id` and `wallet_daily_usage.wallet_id` are now
+  `ON DELETE RESTRICT` (was `CASCADE`).** A DB-level cascade bypassed the model immutability guard and would
+  silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete
+  now requires clearing history first. (Pre-release migration edit — no published version shipped the
+  cascade.)
+- Removed `currency`, `holder_type` and `holder_id` from `Wallet::$fillable` so they can't be mass-assigned
+  from request input (changing a wallet's currency would reinterpret its stored minor-unit balance at a
+  different precision). They are still set once by the manager via `forceFill()`.
+- The transfer `fee` is documented as charged to the sender on top of the amount (sender pays
+  `amount + fee`, receiver gets `amount`); the fee leaves the system.
 
 - Renamed the transaction `merchant_reference` column/argument to **`reference`**, made it **non-null**
   and **unique per wallet** (`(wallet_id, reference)`). When no reference is supplied, a unique ULID is

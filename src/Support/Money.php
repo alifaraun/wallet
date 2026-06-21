@@ -3,6 +3,7 @@
 namespace Alifaraun\Wallet\Support;
 
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
+use Alifaraun\Wallet\Exceptions\InvalidAmountException;
 
 /**
  * Converts between major units (what callers use, e.g. 12.50) and integer minor
@@ -46,7 +47,17 @@ class Money
         // Normalize to a string-safe numeric, then multiply and round.
         $value = is_string($amount) ? (float) $amount : $amount;
 
-        return (int) round($value * $factor);
+        $scaled = round($value * $factor);
+
+        // Guard the float->int boundary: casting a value outside the integer range
+        // to int is platform-defined (and would silently wrap/zero), so reject it
+        // instead of storing a corrupted balance. Note that float only represents
+        // integers exactly up to ~2^53, so keep individual amounts well below that.
+        if (!is_finite($scaled) || $scaled > PHP_INT_MAX || $scaled < PHP_INT_MIN) {
+            throw InvalidAmountException::overflow((float) $value);
+        }
+
+        return (int) $scaled;
     }
 
     /**

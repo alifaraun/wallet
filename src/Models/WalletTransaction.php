@@ -3,6 +3,7 @@
 namespace Alifaraun\Wallet\Models;
 
 use Alifaraun\Wallet\Casts\MoneyCast;
+use Alifaraun\Wallet\Concerns\InteractsWithImmutability;
 use Alifaraun\Wallet\Enums\TransactionType;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -26,11 +27,9 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  */
 class WalletTransaction extends Model
 {
-    protected $fillable = [
-        'wallet_id', 'currency', 'amount', 'fee', 'net_amount', 'balance_before', 'balance_after',
-        'type', 'debit', 'description', 'reference', 'extra',
-        'operation_type', 'operation_id', 'causer_type', 'causer_id',
-    ];
+    use InteractsWithImmutability;
+
+    protected $guarded = ['*'];
 
     protected function casts(): array
     {

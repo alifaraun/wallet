@@ -3,6 +3,7 @@
 namespace Alifaraun\Wallet\Tests\Feature;
 
 use Alifaraun\Wallet\Exceptions\DailyLimitExceededException;
+use Alifaraun\Wallet\Exceptions\InvalidOperationException;
 use Alifaraun\Wallet\Exceptions\TransactionLimitExceededException;
 use Alifaraun\Wallet\Models\Wallet;
 use Alifaraun\Wallet\Models\WalletLimit;
@@ -36,6 +37,22 @@ class LimitEnforcementTest extends TestCase
             $this->assertSame($limit->getKey(), $e->getLimit()?->getKey());
             $this->assertSame(75.0, $e->getAttemptedAmount());
         }
+    }
+
+    public function test_debit_fee_counts_toward_the_per_transaction_max(): void
+    {
+        $wallet = $this->fundedWallet();
+        WalletLimit::create([
+            'wallet_id' => $wallet->getKey(),
+            'currency' => 'USD',
+            'type' => null,
+            'max_amount' => 50.00,
+        ]);
+
+        // amount 48 alone is under the 50 cap, but the fee makes the wallet move
+        // 51 out — limits govern the net balance impact, so this is a breach.
+        $this->expectException(TransactionLimitExceededException::class);
+        $this->manager()->debit($wallet, 48.00, fee: 3.00);
     }
 
     public function test_cumulative_daily_debits_breach_daily_max(): void
@@ -78,6 +95,29 @@ class LimitEnforcementTest extends TestCase
 
         $this->expectException(TransactionLimitExceededException::class);
         $this->manager()->credit($wallet, 50.00); // USD not listed -> default max 10
+    }
+
+    public function test_debit_daily_minimums_are_rejected_as_unsupported_configuration(): void
+    {
+        $wallet = $this->fundedWallet();
+        WalletLimit::create([
+            'wallet_id' => $wallet->getKey(),
+            'currency' => 'USD',
+            'type' => null,
+            'daily_min_amount' => 100.00,
+        ]);
+
+        $this->expectException(InvalidOperationException::class);
+        $this->manager()->debit($wallet, 10.00);
+    }
+
+    public function test_credit_daily_minimums_are_rejected_as_unsupported_configuration(): void
+    {
+        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => null, 'daily_min' => 100.00, 'daily_max' => null]);
+        $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
+
+        $this->expectException(InvalidOperationException::class);
+        $this->manager()->credit($wallet, 10.00);
     }
 
     public function test_no_limits_anywhere_allows_large_amounts(): void

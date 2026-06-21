@@ -2,6 +2,7 @@
 
 namespace Alifaraun\Wallet\Models;
 
+use Alifaraun\Wallet\Concerns\InteractsWithImmutability;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -17,9 +18,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class WalletDailyUsage extends Model
 {
+    use InteractsWithImmutability;
+
     protected $table = 'wallet_daily_usage';
 
-    protected $fillable = ['wallet_id', 'usage_date', 'direction', 'total'];
+    protected $guarded = ['*'];
 
     protected function casts(): array
     {

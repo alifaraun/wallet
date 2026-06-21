@@ -28,14 +28,31 @@ class CounterTableUsage implements DailyUsageTracker
 
     public function record(Wallet $wallet, bool $debit, int $minorAmount): void
     {
-        /** @var WalletDailyUsage $row */
-        $row = $this->model()::query()->firstOrCreate([
-            'wallet_id' => $wallet->getKey(),
-            'usage_date' => $this->today(),
-            'direction' => $this->direction($debit),
-        ], ['total' => 0], );
+        $model = $this->model();
 
-        $row->increment('total', $minorAmount);
+        $model::scopedMutation(function () use ($model, $wallet, $debit, $minorAmount): void {
+            /** @var WalletDailyUsage|null $row */
+            $row = $model::query()
+                ->where('wallet_id', $wallet->getKey())
+                ->where('usage_date', $this->today())
+                ->where('direction', $this->direction($debit))
+                ->lockForUpdate()
+                ->first();
+
+            if ($row === null) {
+                /** @var WalletDailyUsage $row */
+                $row = new $model;
+                $row->forceFill([
+                    'wallet_id' => $wallet->getKey(),
+                    'usage_date' => $this->today(),
+                    'direction' => $this->direction($debit),
+                    'total' => 0,
+                ]);
+            }
+
+            $row->total += $minorAmount;
+            $row->save();
+        });
     }
 
     protected function direction(bool $debit): string

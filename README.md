@@ -7,7 +7,7 @@
 
 A multi-currency, limit-aware **wallet & ledger** package for Laravel — built for correctness under concurrency and for high-traffic scenarios like voucher/reseller balances.
 
-It stores money as **integer minor units** (no float rounding bugs), guards every balance change with a **pessimistic row lock inside a transaction**, supports **per-(holder, currency) wallets**, **direction-aware transaction & daily limits**, **per-wallet overdraft**, and emits **events** instead of forcing its own notifications.
+It stores money as **integer minor units**, guards every balance change with a **pessimistic row lock inside a transaction**, supports **per-(holder, currency) wallets**, **direction-aware transaction limits plus daily maximums**, **per-wallet overdraft**, and emits **events** instead of forcing its own notifications.
 
 ---
 
@@ -43,10 +43,10 @@ It stores money as **integer minor units** (no float rounding bugs), guards ever
 
 | Concern | How it's handled |
 | --- | --- |
-| Float rounding on money | Stored as signed `BIGINT` **minor units**; exposed to you as ordinary numbers via a cast. No `bcmath` needed. |
+| Float rounding on money | Stored as signed `BIGINT` **minor units**; exposed to you as ordinary numbers via a cast. Input conversion still rounds at the money boundary, but stored balances and ledger math stay integer-only. |
 | Concurrent balance writes | `SELECT … FOR UPDATE` inside `DB::transaction`; both credits and debits are serialized per wallet. |
 | Multiple currencies | One wallet row per `(holder, currency)`; the holder is polymorphic (any model). |
-| Spend/receive limits | DB-backed override hierarchy for **debits**; flat per-currency config for **credits**; per-transaction and daily windows. |
+| Spend/receive limits | DB-backed override hierarchy for **debits**; flat per-currency config for **credits**; per-transaction limits plus daily maximums. |
 | Overdraft / credit lines | Per-wallet `min_balance` floor (default `0`). |
 | Daily-limit cost at scale | O(1) running counter table (pluggable; a `SUM()` fallback ships too). |
 | App coupling | Holder is any model; the causer is an explicit parameter (never reads `auth()`); notifications are your event listeners. |
@@ -68,10 +68,23 @@ It stores money as **integer minor units** (no float rounding bugs), guards ever
 composer require alifaraun/wallet
 ```
 
-Publish and run the migrations:
+Core wallet tables auto-load from the package, so the fastest install path is:
+
+```bash
+php artisan migrate
+```
+
+If you prefer app-owned migration stubs, publish and run the core migrations:
 
 ```bash
 php artisan vendor:publish --tag=wallet-migrations
+php artisan migrate
+```
+
+Only if you switch to `EloquentCurrencyRepository` should you publish the optional currencies migration:
+
+```bash
+php artisan vendor:publish --tag=wallet-currency-migrations
 php artisan migrate
 ```
 
@@ -182,10 +195,16 @@ Wallet::debit(
     to: $resellerB->walletOrFail('USD'),
     amount: 50.00,
     causer: auth()->user(),
+    fee: 1.00,                     // optional; charged to the sender (see below)
+    reference: 'xfer_8842',        // optional idempotency key (see below)
 );
 ```
 
-Both legs run in one transaction with both rows locked in a deadlock-safe order; if either leg fails, the whole transfer rolls back. Each leg is limit-checked — the sender's **debit** limits and the receiver's **credit** limits both apply. Different currencies throw `CurrencyMismatchException` (the package never performs FX conversion).
+Both legs run in one transaction with both rows locked in a deadlock-safe order; if either leg fails, the whole transfer rolls back. Each leg is limit-checked — the sender's **debit** limits and the receiver's **credit** limits both apply. Different currencies throw `CurrencyMismatchException`, and transferring to the same wallet throws `InvalidOperationException`.
+
+An optional **`fee`** is charged to the sender *on top of* the amount: the sender's wallet loses `amount + fee` while the receiver gets the full `amount`. The fee leaves the system (it is not credited anywhere) — use it to model a processor/service cut, or pass `fee: 0` (the default) for a 1:1 move.
+
+Pass an optional **`reference`** to make the transfer idempotent. It keys the sender's debit leg (and the receiver's credit leg), so a replayed transfer with the same reference hits the per-wallet uniqueness guard on the sender and rolls the whole transfer back with `DuplicateReferenceException` instead of moving money twice. Both legs share the reference, so it also serves as a lookup key for the pair.
 
 ### `refund` — give money back for something that happened
 
@@ -231,7 +250,7 @@ You can pass amounts as `int`, `float`, or a numeric **`string`** — handy when
 Wallet::credit($wallet, '12.50');
 ```
 
-> All three input types are **rounded** to the nearest minor unit, so ordinary money values are exact regardless of which you pass. Conversion happens in `float` space (no `bcmath`); for many-decimal currencies (e.g. 6) keep individual amounts within `float`'s ~15-significant-digit exact range.
+> All three input types are **rounded** to the nearest minor unit. Stored balances, counters, and ledger math stay on integers; only the conversion boundary touches `float` space. For many-decimal currencies (e.g. 6), keep individual amounts within `float`'s ~15-significant-digit exact range.
 
 Currency precision comes from the configured currency source. The shipped default `config('wallet.currencies')` includes a small starter set:
 
@@ -249,7 +268,7 @@ Codes are normalized to uppercase, so `'usd'` and `'USD'` resolve to the same wa
 
 ## Limits
 
-Limits are **direction-aware** and expressed as positive magnitudes.
+Limits are **direction-aware** and expressed as positive magnitudes. They are checked against the movement's **net balance impact**, which includes the fee: a debit of `amount + fee` is what the debit limits see, and a credit of `amount - fee` is what the credit limits see. So a fee can push a debit over its `max` bound, or pull a credit under its `min` bound.
 
 ### Debit limits — DB-backed, with an override hierarchy
 
@@ -271,7 +290,6 @@ WalletLimit::create([
     'type' => null,                   // all transaction types
     'min_amount' => 1.00,             // smallest single debit
     'max_amount' => 3000.00,          // largest single debit
-    'daily_min_amount' => null,       // null => unlimited for that bound
     'daily_max_amount' => 50000.00,   // largest total debits per calendar day
 ]);
 ```
@@ -285,15 +303,19 @@ Credits are limited purely by `config('wallet.limits.credit')`, keyed by currenc
 ```php
 'limits' => [
     'credit' => [
-        'USD' => ['min' => null, 'max' => 5000.00, 'daily_min' => null, 'daily_max' => 20000.00],
-        'default' => ['min' => null, 'max' => null, 'daily_min' => null, 'daily_max' => null],
+        'USD' => ['min' => null, 'max' => 5000.00, 'daily_max' => 20000.00],
+        'default' => ['min' => null, 'max' => null, 'daily_max' => null],
     ],
 ],
 ```
 
+A per-currency block is selected **whole** — it does *not* merge field-by-field with `default`. List every bound a currency entry cares about; any field it omits is treated as `null` (unlimited), **not** inherited from `default`.
+
 ### Daily window
 
 "Daily" means the calendar day in `config('wallet.daily_window_timezone')` (defaults to your app timezone), so limits reset at **your** midnight rather than the database server's.
+
+Daily **minimum** limits are intentionally unsupported in the current release. If you configure one, the package throws `InvalidOperationException` so dead configuration does not pass silently.
 
 ---
 
@@ -312,7 +334,7 @@ Wallet::debit($line, 200.00); // throws InsufficientBalanceException (would be -
 
 ## Reference uniqueness
 
-Pass a `reference` to give `credit`/`debit`/`refund` a stable, deduplicated key. A reference is **unique per wallet**: reusing one on the same wallet is rejected with a `DuplicateReferenceException` instead of moving money twice:
+Pass a `reference` to give `credit`/`debit`/`refund`/`transfer` a stable, deduplicated key. A reference is **unique per wallet**: reusing one on the same wallet is rejected with a `DuplicateReferenceException` instead of moving money twice (for `transfer`, the reference keys both legs, so a replay is rejected at the sender and the whole transfer rolls back):
 
 ```php
 Wallet::credit($wallet, 50.00, reference: 'pay_123');
@@ -338,9 +360,11 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `WalletNotActiveException` | operating on an inactive wallet | `getWallet()` |
 | `InvalidAmountException` | non-positive / non-finite / non-numeric amount | `getAttemptedAmount()`, `getReason()` |
 | `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
+| `InvalidOperationException` | an operation is semantically invalid (for example same-wallet transfer, or unsupported daily minimum configuration) | `context()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
 | `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
 | `MissingDefaultCurrencyException` | a currency was omitted but `config('wallet.default_currency')` is not set | — |
+| `MissingCurrencyContextException` | a money-cast attribute was read or written without the model's `currency` loaded | `context()` |
 | `WalletNotFoundException` | `walletOrFail()` finds no wallet | `getHolder()`, `getCurrency()` |
 
 ```php
@@ -416,6 +440,7 @@ return [
     'daily_usage' => \Alifaraun\Wallet\Support\CounterTableUsage::class,
 
     // Limit rules. All positive major-unit numbers or null (= unlimited).
+    // Daily minimums are rejected if configured; daily maximums are enforced.
     'limit_resolver' => \Alifaraun\Wallet\Support\DefaultLimitResolver::class,
     'limits' => [
         'debit'  => ['default_min' => null, 'default_max' => null, 'daily_default_min' => null, 'daily_default_max' => null],
@@ -442,6 +467,8 @@ Ship-default reads the config array. Switch to the DB-backed model, or your own:
 // config/wallet.php
 'currency_repository' => \Alifaraun\Wallet\Repositories\EloquentCurrencyRepository::class,
 ```
+
+If you switch to `EloquentCurrencyRepository`, publish the optional currencies migration first with `php artisan vendor:publish --tag=wallet-currency-migrations`.
 
 ```php
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
@@ -484,13 +511,15 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 ## Concurrency & high traffic
 
 - **Correctness** comes from re-reading the wallet row with `lockForUpdate()` inside `DB::transaction`, then checking limits/balance, writing the ledger row, updating the balance, and recording usage — all atomically. The cache is never used for locking.
-- **Daily limits stay O(1)** via the `wallet_daily_usage` counter (maintained inside the same transaction, so it rolls back with it).
+- **Daily maximums stay O(1)** via the `wallet_daily_usage` counter (maintained inside the same transaction, so it rolls back with it).
 - **Tuning:** set `WALLET_TRANSACTION_ATTEMPTS=3` (or more) to auto-retry on deadlock/lock-wait.
 - **Read replicas:** the package uses your default connection; because the critical reads happen inside a transaction, Laravel routes them to the primary. Just don't serve wallets from an async replica with a non-sticky read/write split.
 - **Throughput:** writes to *different* wallets scale freely; a single hot wallet is serialized (hundreds of ops/sec range). Scale by spreading load across many wallets.
 - **Housekeeping:** `wallet_daily_usage` accrues one row per wallet per active day — prune old rows periodically.
 
 > The bundled test suite runs on SQLite and verifies sequential logic; it does not (and cannot, on a single connection) prove the lock under real contention. Concurrency safety rests on the `lockForUpdate`-in-transaction design.
+
+> **Octane/Swoole note:** correctness (the balance lock) is enforced by the database transaction and is unaffected by the runtime. The separate *immutability guard* on transaction/usage models — which blocks accidental direct writes — uses a per-class static flag and is a developer guardrail, not a hard boundary; under Swoole coroutines (concurrent coroutines in one worker) treat it as such. The real integrity guarantees are the DB constraints and the locked transaction.
 
 ---
 
@@ -499,12 +528,14 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 | Table | Purpose |
 | --- | --- |
 | `wallets` | one balance per `(holder, currency)`; `min_balance`, `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
-| `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)` |
-| `wallet_limits` | debit limit rules (scope + currency + optional type) |
-| `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks |
-| `currencies` | optional; only used by `EloquentCurrencyRepository` |
+| `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)`; `wallet_id` FK is `ON DELETE RESTRICT` |
+| `wallet_limits` | debit limit rules (scope + currency + optional type); daily maximums are enforced and daily minimums are rejected |
+| `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks; `wallet_id` FK is `ON DELETE RESTRICT` |
+| `currencies` | optional; publish it with `wallet-currency-migrations` only when using `EloquentCurrencyRepository` |
 
 All money columns are signed `BIGINT` minor units.
+
+> **Wallets with history can't be silently hard-deleted.** The `wallet_transactions` and `wallet_daily_usage` foreign keys use `ON DELETE RESTRICT` (not `CASCADE`), because a DB-level cascade would bypass the model's immutability guard and wipe the ledger with no event and no trace. To retire a wallet, set `is_active = false` (movements then throw `WalletNotActiveException`). A genuine hard-delete is a deliberate act: clear the wallet's history first.
 
 ---
 
@@ -529,12 +560,14 @@ vendor/bin/pint --test
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `UnknownCurrencyException` on `walletOrCreate()` | The currency code isn't in your source | Add it to `config('wallet.currencies')` (or your `currencies` table / custom repository) with its `decimals` and `symbol`. |
-| `InvalidAmountException` | Amount is `0`, negative, non-finite, or a non-numeric string | Pass a positive numeric amount; a `fee` may be `0` but not negative. |
+| `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, or too large to store as an integer minor unit (also: a non-finite `minBalance`) | Pass a positive, finite amount within range; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
 | `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
 | `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
+| `InvalidOperationException` | Same-wallet transfer, or a configured daily minimum limit | Use distinct wallets for transfers; remove daily minimum configuration because this release supports daily maximums only. |
 | `WalletNotActiveException` | `is_active` is `false` on the wallet | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |
+| `MissingCurrencyContextException` when reading money fields | The query did not select the model's `currency` column | Include `currency` when partially selecting money-cast models such as wallets, transactions, or limit rows. |
 | Balance looks wrong by a factor of 10/100 | A wrong `decimals` for the currency | Minor units depend on `decimals`; correct the currency definition (changing it after data exists needs a migration of stored values). |
 | Listeners didn't fire on a rolled-back movement | By design | `WalletCreated` / `TransactionRecorded` are `afterCommit`; only `LimitBreached` fires before the rollback. |
 

@@ -24,10 +24,23 @@ class InvalidAmountException extends WalletException
         return new self($amount, 'amount must be a finite number');
     }
 
+    public static function overflow(float $amount): self
+    {
+        return new self($amount, 'amount is too large to store as an integer minor unit');
+    }
+
     public static function notNumeric(string $amount): self
     {
         $e = new self(0.0, 'amount must be a numeric value');
         $e->context['attempted_amount'] = $amount;
+
+        return $e;
+    }
+
+    public static function feeExceedsAmount(float $amount, float $fee): self
+    {
+        $e = new self($amount, 'fee must not exceed the amount');
+        $e->context['fee'] = $fee;
 
         return $e;
     }

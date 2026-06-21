@@ -71,4 +71,13 @@ class AmountValidationTest extends TestCase
         $this->expectException(InvalidAmountException::class);
         $this->manager()->debit($wallet, 10.00, fee: -1.00);
     }
+
+    public function test_non_finite_min_balance_is_rejected_on_wallet_creation(): void
+    {
+        // min_balance may be negative (overdraft) but must still be finite — an
+        // INF/NAN floor would otherwise be silently cast to 0.
+        $this->expectException(InvalidAmountException::class);
+
+        $this->manager()->createWallet($this->makeHolder(), 'USD', minBalance: INF);
+    }
 }

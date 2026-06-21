@@ -24,8 +24,13 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  */
 class Wallet extends Model
 {
+    // Deliberately excludes currency, holder_type, holder_id, balance and
+    // min_balance: those are set once by the WalletManager via forceFill() and
+    // must never be mass-assignable from request input (repointing a wallet's
+    // holder, or changing its currency, would reinterpret the stored minor-unit
+    // integer at a different precision and silently corrupt the balance).
     protected $fillable = [
-        'ref', 'name', 'holder_type', 'holder_id', 'currency', 'balance', 'min_balance', 'is_active', 'extra',
+        'ref', 'name', 'is_active', 'extra',
     ];
 
     protected function casts(): array

@@ -19,16 +19,33 @@ class ConfigCurrencyRepository implements CurrencyRepository
 
     public function decimals(string $code): int
     {
-        return (int) $this->get($code)['decimals'];
+        $decimals = $this->get($code)['decimals'] ?? null;
+
+        // Fail loudly on a malformed entry rather than letting `(int) null` become
+        // 0 (or a negative/float silently flip the minor-unit conversion), which
+        // would corrupt every amount in that currency by a factor of 10+.
+        if (!is_numeric($decimals) || (int) $decimals != $decimals || (int) $decimals < 0) {
+            throw new \RuntimeException(sprintf(
+                'Currency "%s" is misconfigured: "decimals" must be a non-negative integer, got %s.',
+                $this->normalize($code),
+                var_export($decimals, true)
+            ));
+        }
+
+        return (int) $decimals;
     }
 
     public function symbol(string $code): string
     {
-        return (string) $this->get($code)['symbol'];
+        return (string) ($this->get($code)['symbol'] ?? '');
     }
 
     /**
-     * @return array{decimals: int, symbol: string}
+     * The raw, untrusted config entry for a currency. Shape is validated by the
+     * callers (decimals()/symbol()), not asserted here — a host can put anything
+     * in config('wallet.currencies').
+     *
+     * @return array<string, mixed>
      */
     protected function get(string $code): array
     {
@@ -43,7 +60,7 @@ class ConfigCurrencyRepository implements CurrencyRepository
     }
 
     /**
-     * @return array<string, array{decimals: int, symbol: string}>
+     * @return array<string, array<string, mixed>>
      */
     protected function all(): array
     {

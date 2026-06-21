@@ -5,6 +5,11 @@ namespace Alifaraun\Wallet\Support;
 /**
  * The sole authority for credit limits: a flat, per-currency config block with a
  * 'default' fallback. No DB, no hierarchy. Returns bounds in minor units.
+ *
+ * A per-currency block REPLACES the 'default' block wholesale — it is selected or
+ * not, never merged field-by-field with 'default'. So a per-currency override
+ * should list every bound it cares about; any field it omits is treated as null
+ * (unlimited), NOT inherited from 'default'.
  */
 class CreditLimits
 {
@@ -15,6 +20,8 @@ class CreditLimits
     {
         $config = config('wallet.limits.credit', []);
 
+        // Whole-block selection (not a per-field merge): the currency's block if
+        // present, else 'default', else nothing.
         $bounds = $config[$currency] ?? $config['default'] ?? [];
 
         return [

@@ -32,7 +32,7 @@ abstract class TestCase extends Orchestra
 
     protected function defineDatabaseMigrations(): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations/core');
         $this->loadMigrationsFrom(__DIR__.'/Fixtures/migrations');
     }
 
