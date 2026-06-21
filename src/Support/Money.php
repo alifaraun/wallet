@@ -51,9 +51,14 @@ class Money
 
         // Guard the float->int boundary: casting a value outside the integer range
         // to int is platform-defined (and would silently wrap/zero), so reject it
-        // instead of storing a corrupted balance. Note that float only represents
-        // integers exactly up to ~2^53, so keep individual amounts well below that.
-        if (!is_finite($scaled) || $scaled > PHP_INT_MAX || $scaled < PHP_INT_MIN) {
+        // instead of storing a corrupted balance. Compared against 2**63 (a float)
+        // rather than PHP_INT_MAX: PHP_INT_MAX promotes to 2**63 as a float, so a
+        // ">" check would let the exact boundary slip through to an unsafe cast.
+        // -2**63 == PHP_INT_MIN is exactly representable, so it stays allowed. Note
+        // that float only represents integers exactly up to ~2^53, so keep
+        // individual amounts well below that.
+        $limit = 2 ** 63;
+        if (!is_finite($scaled) || $scaled >= $limit || $scaled < -$limit) {
             throw InvalidAmountException::overflow((float) $value);
         }
 

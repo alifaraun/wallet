@@ -68,4 +68,15 @@ class AttributeLengthTest extends TestCase
             $this->assertSame('name', $e->getAttribute());
         }
     }
+
+    public function test_overlong_currency_throws_typed_exception_not_db_error(): void
+    {
+        try {
+            $this->manager()->createWallet($this->makeHolder(), str_repeat('X', WalletManager::CURRENCY_MAX_LENGTH + 1));
+            $this->fail('Expected InvalidAttributeException');
+        } catch (InvalidAttributeException $e) {
+            $this->assertSame('currency', $e->getAttribute());
+            $this->assertSame(WalletManager::CURRENCY_MAX_LENGTH, $e->getMaxLength());
+        }
+    }
 }

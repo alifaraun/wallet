@@ -141,6 +141,8 @@ $reseller->walletOrCreate('USD'); // Wallet — fetches or creates (idempotent)
 $reseller->walletOrCreate();      // currency omitted -> config('wallet.default_currency')
 ```
 
+> `walletOrCreate()` / `createWallet()` are idempotent **fetch**-or-create: if a wallet for that `(holder, currency)` already exists it's returned as-is. The `name`, `minBalance`, `extra`, and `ref` arguments apply **only when a new wallet is created** — they never update an existing one (change those on the wallet directly).
+
 Currency codes are case-insensitive here too (`'usd'` resolves the same wallet), and the currency is optional everywhere it's accepted — leave it out to use `config('wallet.default_currency')`. That config key has **no default** and must be set (via `WALLET_DEFAULT_CURRENCY` or directly in `config/wallet.php`); omitting a currency while it is unset throws `MissingDefaultCurrencyException`.
 
 ---
@@ -230,7 +232,9 @@ Wallet::reverse(
 );
 ```
 
-A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits and the overdraft floor** — undoing something must always succeed. A transaction can be reversed **at most once**: it uses a deterministic per-wallet reference (`rev_<id>`), so reversing it again — regardless of the causer — throws `DuplicateReferenceException` instead of crediting back twice, and a retry job and a manual admin action can't double-undo it.
+A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits, the overdraft floor, and the active-wallet check** — undoing something must always succeed, so you can still reverse a movement after a wallet has been deactivated (`is_active = false`). A transaction can be reversed **at most once**: it uses a deterministic per-wallet reference (`rev_<id>`), so reversing it again — regardless of the causer — throws `DuplicateReferenceException` instead of crediting back twice, and a retry job and a manual admin action can't double-undo it.
+
+> A reversal is itself a movement in the opposite direction, so it counts as **gross** daily usage on that direction (e.g. reversing a debit records a credit-direction movement). It does **not** decrement the original direction's daily total — daily usage tracks volume moved, not a net.
 
 ---
 
@@ -250,7 +254,7 @@ You can pass amounts as `int`, `float`, or a numeric **`string`** — handy when
 Wallet::credit($wallet, '12.50');
 ```
 
-> All three input types are **rounded** to the nearest minor unit. Stored balances, counters, and ledger math stay on integers; only the conversion boundary touches `float` space. For many-decimal currencies (e.g. 6), keep individual amounts within `float`'s ~15-significant-digit exact range.
+> All three input types are **rounded** to the nearest minor unit. Stored balances, counters, and ledger math stay on integers; only the conversion boundary touches `float` space. For many-decimal currencies (e.g. 6), keep individual amounts within `float`'s ~15-significant-digit exact range. An amount that is positive but smaller than one minor unit (so it would round to `0`, e.g. `0.004` USD) is **rejected** with `InvalidAmountException` rather than silently recorded as a no-op movement.
 
 Currency precision comes from the configured currency source. The shipped default `config('wallet.currencies')` includes a small starter set:
 
@@ -358,8 +362,8 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `DailyLimitExceededException` | daily window limit breached | `getBreachedBound()`, `getLimit()`, `getDailyTotal()` |
 | `CurrencyMismatchException` | cross-currency transfer | `getFromCurrency()`, `getToCurrency()` |
 | `WalletNotActiveException` | operating on an inactive wallet | `getWallet()` |
-| `InvalidAmountException` | non-positive / non-finite / non-numeric amount | `getAttemptedAmount()`, `getReason()` |
-| `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
+| `InvalidAmountException` | non-positive / non-finite / non-numeric amount, an amount too large to store, or one that rounds to zero at the currency's precision | `getAttemptedAmount()`, `getReason()` |
+| `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`, `currency`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
 | `InvalidOperationException` | an operation is semantically invalid (for example same-wallet transfer, or unsupported daily minimum configuration) | `context()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
 | `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
@@ -535,7 +539,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 
 All money columns are signed `BIGINT` minor units.
 
-> **Wallets with history can't be silently hard-deleted.** The `wallet_transactions` and `wallet_daily_usage` foreign keys use `ON DELETE RESTRICT` (not `CASCADE`), because a DB-level cascade would bypass the model's immutability guard and wipe the ledger with no event and no trace. To retire a wallet, set `is_active = false` (movements then throw `WalletNotActiveException`). A genuine hard-delete is a deliberate act: clear the wallet's history first.
+> **Wallets with history can't be silently hard-deleted.** The `wallet_transactions` and `wallet_daily_usage` foreign keys use `ON DELETE RESTRICT` (not `CASCADE`), because a DB-level cascade would bypass the model's immutability guard and wipe the ledger with no event and no trace. To retire a wallet, set `is_active = false` (new credit/debit/transfer/refund movements then throw `WalletNotActiveException`; `reverse()` still works so you can correct history on a retired wallet). A genuine hard-delete is a deliberate act: clear the wallet's history first.
 
 ---
 
@@ -560,11 +564,11 @@ vendor/bin/pint --test
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `UnknownCurrencyException` on `walletOrCreate()` | The currency code isn't in your source | Add it to `config('wallet.currencies')` (or your `currencies` table / custom repository) with its `decimals` and `symbol`. |
-| `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, or too large to store as an integer minor unit (also: a non-finite `minBalance`) | Pass a positive, finite amount within range; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
-| `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
+| `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, too large to store as an integer minor unit, or smaller than one minor unit so it rounds to zero (also: a non-finite `minBalance`) | Pass a positive, finite amount within range that is at least one minor unit at the currency's precision; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
+| `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref`/`currency` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, `currency` ≤ 10, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
 | `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
 | `InvalidOperationException` | Same-wallet transfer, or a configured daily minimum limit | Use distinct wallets for transfers; remove daily minimum configuration because this release supports daily maximums only. |
-| `WalletNotActiveException` | `is_active` is `false` on the wallet | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
+| `WalletNotActiveException` | `is_active` is `false` on the wallet (credit/debit/transfer/refund only — `reverse` still works) | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |
 | `MissingCurrencyContextException` when reading money fields | The query did not select the model's `currency` column | Include `currency` when partially selecting money-cast models such as wallets, transactions, or limit rows. |

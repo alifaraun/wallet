@@ -68,3 +68,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(merchant_reference, causer_type, causer_id)` left open.
 - Nested transactions (transfer legs) no longer multiply `transaction_attempts` retries; the outermost
   transaction owns the deadlock retry.
+- An amount that is positive in major units but rounds to **zero** minor units (e.g. `0.004` USD) is now
+  rejected with `InvalidAmountException` instead of recording a silent no-op transaction and consuming any
+  caller-supplied idempotency `reference`.
+- `reverse()` now bypasses the active-wallet check (as well as limits and the balance floor), so a movement
+  can still be corrected after its wallet is deactivated (`is_active = false`); previously this threw
+  `WalletNotActiveException`.
+- `LedgerSumUsage` now computes the daily window in the app timezone (matching how `created_at` is stored)
+  instead of UTC. Under a non-UTC `app.timezone`, movements near the day boundary were misattributed and
+  could slip past daily maximums; the default `CounterTableUsage` was unaffected.
+- `Money::toMinor()` overflow guard now compares against `2**63` rather than `PHP_INT_MAX` (which promotes
+  to `2**63` as a float), closing an off-by-one at the exact boundary before an unsafe `(int)` cast.
+- `createWallet()` length-checks the `currency` code (≤ 10) up front, so an over-long code throws
+  `InvalidAttributeException` instead of a raw database error.

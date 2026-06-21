@@ -45,6 +45,8 @@ class WalletManager
 
     public const WALLET_REF_MAX_LENGTH = 255;
 
+    public const CURRENCY_MAX_LENGTH = 10;
+
     public function __construct(protected CurrencyRepository $currencies, protected LimitResolver $limits, protected DailyUsageTracker $usage) {}
 
     /**
@@ -72,6 +74,8 @@ class WalletManager
     {
         $currency = static::resolveCurrency($currency);
 
+        $this->guardLength('currency', $currency, static::CURRENCY_MAX_LENGTH);
+
         if (!$this->currencies->exists($currency)) {
             throw UnknownCurrencyException::code($currency);
         }
@@ -86,6 +90,10 @@ class WalletManager
             throw InvalidAmountException::notFinite($minBalance);
         }
 
+        // Idempotent fetch-or-create: if a wallet for this (holder, currency)
+        // already exists it is returned AS-IS. The name/minBalance/ref/extra
+        // arguments apply only when a new row is created here — they never update
+        // an existing wallet (change those via the wallet directly).
         if ($existing = $this->findWallet($holder, $currency)) {
             return $existing;
         }
@@ -162,13 +170,14 @@ class WalletManager
         $netMinor = abs((int) $transaction->getRawOriginal('net_amount'));
         $amount = Money::toMajor($netMinor, $wallet->currency);
 
-        // Opposite direction; corrections bypass limits and the balance floor.
+        // Opposite direction; corrections bypass limits, the balance floor, and the
+        // active check (a movement must stay reversible after the wallet is retired).
         // The deterministic reference 'rev_<id>' is unique per wallet, so it
         // identifies the one allowed reversal of that transaction: a second reverse
         // (even by a different causer) hits the per-wallet uniqueness check inside
         // the FOR UPDATE lock and throws DuplicateReferenceException rather than
         // re-crediting.
-        return $this->applyMovement($wallet, !$transaction->debit, $amount, 0.0, TransactionType::REVERSE, $transaction, $causer, $description ?? "Reversal of transaction #{$transaction->getKey()}", 'rev_'.$transaction->getKey(), $extra, false, false);
+        return $this->applyMovement($wallet, !$transaction->debit, $amount, 0.0, TransactionType::REVERSE, $transaction, $causer, $description ?? "Reversal of transaction #{$transaction->getKey()}", 'rev_'.$transaction->getKey(), $extra, enforceLimits: false, enforceBalance: false, enforceActive: false);
     }
 
     /**
@@ -226,7 +235,7 @@ class WalletManager
      | Core pipeline
      | ---------------------------------------------------------------------- */
 
-    protected function applyMovement(Wallet $wallet, bool $debit, int|float|string $amount, int|float|string $fee, string|\BackedEnum $type, ?Model $operation, ?Model $causer, ?string $description, ?string $reference, array $extra, bool $enforceLimits, bool $enforceBalance): WalletTransaction
+    protected function applyMovement(Wallet $wallet, bool $debit, int|float|string $amount, int|float|string $fee, string|\BackedEnum $type, ?Model $operation, ?Model $causer, ?string $description, ?string $reference, array $extra, bool $enforceLimits, bool $enforceBalance, bool $enforceActive = true): WalletTransaction
     {
         $this->validateAmount($amount);
         $this->validateAmount($fee, allowZero: true);
@@ -237,11 +246,15 @@ class WalletManager
         /** @var class-string<Wallet> $walletModel */
         $walletModel = config('wallet.models.wallet', Wallet::class);
 
-        return DB::transaction(function () use ($wallet, $walletModel, $debit, $amount, $fee, $type, $operation, $causer, $description, $reference, $extra, $enforceLimits, $enforceBalance): WalletTransaction {
+        return DB::transaction(function () use ($wallet, $walletModel, $debit, $amount, $fee, $type, $operation, $causer, $description, $reference, $extra, $enforceLimits, $enforceBalance, $enforceActive): WalletTransaction {
             /** @var Wallet $locked */
             $locked = $walletModel::query()->whereKey($wallet->getKey())->lockForUpdate()->firstOrFail();
 
-            $locked->checkActive();
+            // Reversals are corrections that must apply even to a retired wallet, so
+            // they skip the active check (as well as limits and the balance floor).
+            if ($enforceActive) {
+                $locked->checkActive();
+            }
 
             // Uniqueness: a reference is unique per wallet, so reusing one is
             // rejected outright. The check runs inside the wallet's FOR UPDATE lock
@@ -255,6 +268,13 @@ class WalletManager
             $currency = $locked->currency;
             $amountMinor = Money::toMinor($amount, $currency);
             $feeMinor = Money::toMinor($fee, $currency);
+
+            // Reject an amount that is positive in major units but rounds to zero
+            // minor units (e.g. 0.004 USD). Otherwise it would record a no-op
+            // 0-value transaction and silently consume any idempotency reference.
+            if ($amountMinor <= 0) {
+                throw InvalidAmountException::belowMinorUnit($amount, $currency);
+            }
 
             if (!$debit && $feeMinor > $amountMinor) {
                 throw InvalidAmountException::feeExceedsAmount(
@@ -362,12 +382,12 @@ class WalletManager
             $this->breachTransaction($wallet, $magnitude, 'max', $res->maxRule);
         }
 
-        $current = $this->usage->total($wallet, true);
-        $projected = $current + $magnitude;
-
         if ($res->dailyMin !== null) {
             throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'debit');
         }
+
+        $current = $this->usage->total($wallet, true);
+        $projected = $current + $magnitude;
 
         if ($res->dailyMax !== null && $projected > $res->dailyMax) {
             $this->breachDaily($wallet, $magnitude, $current, 'max', $res->dailyMaxRule);
@@ -385,12 +405,12 @@ class WalletManager
             $this->breachTransaction($wallet, $magnitude, 'max', null);
         }
 
-        $current = $this->usage->total($wallet, false);
-        $projected = $current + $magnitude;
-
         if ($bounds['daily_min'] !== null) {
             throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'credit');
         }
+
+        $current = $this->usage->total($wallet, false);
+        $projected = $current + $magnitude;
 
         if ($bounds['daily_max'] !== null && $projected > $bounds['daily_max']) {
             $this->breachDaily($wallet, $magnitude, $current, 'max', null);

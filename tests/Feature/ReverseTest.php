@@ -44,6 +44,23 @@ class ReverseTest extends TestCase
         $this->assertSame(TransactionType::REVERSE->value, $reversal->type);
     }
 
+    public function test_reverse_succeeds_on_an_inactive_wallet(): void
+    {
+        // Retiring a wallet (is_active = false) must not strand its history: a
+        // correction has to stay possible. reverse() bypasses the active check.
+        $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
+        $this->manager()->credit($wallet, 100.00);
+        $debit = $this->manager()->debit($wallet, 30.00);
+
+        $wallet->update(['is_active' => false]);
+
+        $reversal = $this->manager()->reverse($debit);
+
+        $wallet->refresh();
+        $this->assertSame(100.0, $wallet->balance);
+        $this->assertSame(TransactionType::REVERSE->value, $reversal->type);
+    }
+
     public function test_reversing_the_same_transaction_twice_throws(): void
     {
         $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');

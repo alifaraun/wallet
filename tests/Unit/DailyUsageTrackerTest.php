@@ -10,6 +10,7 @@ use Alifaraun\Wallet\Models\WalletLimit;
 use Alifaraun\Wallet\Support\CounterTableUsage;
 use Alifaraun\Wallet\Support\LedgerSumUsage;
 use Alifaraun\Wallet\Tests\TestCase;
+use Illuminate\Support\Carbon;
 
 class DailyUsageTrackerTest extends TestCase
 {
@@ -80,5 +81,34 @@ class DailyUsageTrackerTest extends TestCase
 
         $this->expectException(DailyLimitExceededException::class);
         $this->manager()->debit($wallet, 30.00); // 110 > 100, summed from the ledger
+    }
+
+    public function test_ledger_sum_counts_early_day_movements_under_a_non_utc_timezone(): void
+    {
+        // Regression: the daily window must align with how `created_at` is stored
+        // (the app timezone), not UTC. Under a negative-offset zone a movement made
+        // in the early hours used to fall outside a UTC-shifted window and be
+        // miscounted as 0, letting daily limits be bypassed near midnight.
+        $originalTz = date_default_timezone_get();
+
+        try {
+            config(['app.timezone' => 'America/New_York']);
+            config(['wallet.daily_window_timezone' => 'America/New_York']);
+            date_default_timezone_set('America/New_York');
+
+            // 02:00 New York — early in the local calendar day.
+            Carbon::setTestNow(Carbon::create(2026, 6, 21, 2, 0, 0, 'America/New_York'));
+
+            $this->app->instance(DailyUsageTracker::class, new LedgerSumUsage);
+
+            $wallet = $this->wallet();
+            $this->manager()->debit($wallet, 30.00);
+
+            $tracker = $this->app->make(DailyUsageTracker::class);
+            $this->assertSame(3000, $tracker->total($wallet->refresh(), true));
+        } finally {
+            Carbon::setTestNow();
+            date_default_timezone_set($originalTz);
+        }
     }
 }

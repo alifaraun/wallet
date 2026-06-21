@@ -29,6 +29,15 @@ class InvalidAmountException extends WalletException
         return new self($amount, 'amount is too large to store as an integer minor unit');
     }
 
+    public static function belowMinorUnit(int|float|string $amount, string $currency): self
+    {
+        $e = new self((float) $amount, sprintf('amount is smaller than one minor unit of %s and would round to zero', $currency));
+        $e->context['attempted_amount'] = $amount;
+        $e->context['currency'] = $currency;
+
+        return $e;
+    }
+
     public static function notNumeric(string $amount): self
     {
         $e = new self(0.0, 'amount must be a numeric value');

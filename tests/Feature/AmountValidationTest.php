@@ -72,6 +72,41 @@ class AmountValidationTest extends TestCase
         $this->manager()->debit($wallet, 10.00, fee: -1.00);
     }
 
+    public function test_amount_that_rounds_to_zero_minor_units_is_rejected(): void
+    {
+        // 0.004 USD is positive in major units but rounds to 0 cents; it must not
+        // record a silent no-op transaction.
+        $wallet = $this->wallet();
+
+        try {
+            $this->manager()->credit($wallet, 0.004);
+            $this->fail('Expected InvalidAmountException');
+        } catch (InvalidAmountException $e) {
+            $this->assertSame('USD', $e->context()['currency']);
+        }
+
+        // Balance untouched and no transaction beyond the funding credit.
+        $this->assertSame(1000.0, $wallet->refresh()->balance);
+        $this->assertSame(1, $wallet->transactions()->count());
+    }
+
+    public function test_amount_that_rounds_to_zero_does_not_consume_the_reference(): void
+    {
+        // A rejected sub-minor-unit movement must not burn the idempotency key.
+        $wallet = $this->wallet();
+
+        try {
+            $this->manager()->credit($wallet, 0.004, reference: 'pay_1');
+        } catch (InvalidAmountException $e) {
+            // expected
+        }
+
+        // The reference is still usable for a real movement.
+        $txn = $this->manager()->credit($wallet, 50.00, reference: 'pay_1');
+        $this->assertSame('pay_1', $txn->reference);
+        $this->assertSame(1050.0, $wallet->refresh()->balance);
+    }
+
     public function test_non_finite_min_balance_is_rejected_on_wallet_creation(): void
     {
         // min_balance may be negative (overdraft) but must still be finite — an
