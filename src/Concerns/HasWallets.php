@@ -43,8 +43,6 @@ trait HasWallets
      */
     public function walletOrFail(?string $currency = null): Wallet
     {
-        $currency = WalletManager::resolveCurrency($currency);
-
         return $this->wallet($currency) ?? throw WalletNotFoundException::for($this, $currency);
     }
 
