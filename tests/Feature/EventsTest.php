@@ -39,7 +39,7 @@ class EventsTest extends TestCase
 
     public function test_limit_breached_event_fires_before_the_exception(): void
     {
-        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 1.00, 'daily_min' => null, 'daily_max' => null]);
+        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 1.00, 'daily_max' => null]);
 
         $breaches = 0;
         Event::listen(LimitBreached::class, function () use (&$breaches) {

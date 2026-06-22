@@ -382,10 +382,6 @@ class WalletManager
             $this->breachTransaction($wallet, $magnitude, 'max', $res->maxRule);
         }
 
-        if ($res->dailyMin !== null) {
-            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'debit');
-        }
-
         $current = $this->usage->total($wallet, true);
         $projected = $current + $magnitude;
 
@@ -403,10 +399,6 @@ class WalletManager
         }
         if ($bounds['max'] !== null && $magnitude > $bounds['max']) {
             $this->breachTransaction($wallet, $magnitude, 'max', null);
-        }
-
-        if ($bounds['daily_min'] !== null) {
-            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'credit');
         }
 
         $current = $this->usage->total($wallet, false);

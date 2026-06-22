@@ -98,10 +98,9 @@ class DefaultLimitResolver implements LimitResolver
 
         [$min, $minRule] = $pick('min_amount');
         [$max, $maxRule] = $pick('max_amount');
-        [$dailyMin, $dailyMinRule] = $pick('daily_min_amount');
         [$dailyMax, $dailyMaxRule] = $pick('daily_max_amount');
 
-        return new LimitResolution(min: $min, max: $max, dailyMin: $dailyMin, dailyMax: $dailyMax, minRule: $minRule, maxRule: $maxRule, dailyMinRule: $dailyMinRule, dailyMaxRule: $dailyMaxRule);
+        return new LimitResolution(min: $min, max: $max, dailyMax: $dailyMax, minRule: $minRule, maxRule: $maxRule, dailyMaxRule: $dailyMaxRule);
     }
 
     protected function configFallback(string $currency): LimitResolution
@@ -110,6 +109,6 @@ class DefaultLimitResolver implements LimitResolver
 
         $minor = fn ($v) => $v === null ? null : Money::toMinor($v, $currency);
 
-        return new LimitResolution(min: $minor($c['default_min'] ?? null), max: $minor($c['default_max'] ?? null), dailyMin: $minor($c['daily_default_min'] ?? null), dailyMax: $minor($c['daily_default_max'] ?? null));
+        return new LimitResolution(min: $minor($c['default_min'] ?? null), max: $minor($c['default_max'] ?? null), dailyMax: $minor($c['daily_default_max'] ?? null));
     }
 }

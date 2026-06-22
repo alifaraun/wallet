@@ -34,7 +34,7 @@ class ReverseTest extends TestCase
         $debit = $this->manager()->debit($wallet, 100.00);
 
         // Now tighten the credit cap so a normal 100.00 credit would be blocked.
-        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 1.00, 'daily_min' => null, 'daily_max' => null]);
+        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 1.00, 'daily_max' => null]);
 
         // Reversal credits 100 back anyway — corrections bypass limits.
         $reversal = $this->manager()->reverse($debit);

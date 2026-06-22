@@ -16,7 +16,6 @@ return new class extends Migration
             $table->string('type', 50)->nullable();
             $table->bigInteger('min_amount')->nullable();
             $table->bigInteger('max_amount')->nullable();
-            $table->bigInteger('daily_min_amount')->nullable();
             $table->bigInteger('daily_max_amount')->nullable();
             $table->unsignedInteger('priority')->default(0);
             $table->boolean('is_active')->default(true);

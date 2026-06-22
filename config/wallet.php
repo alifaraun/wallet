@@ -100,10 +100,8 @@ return [
     | Limits
     |--------------------------------------------------------------------------
     |
-    | All values are positive major-unit numbers, or null = unlimited.
-    | Daily maximums are enforced. Daily minimums are reserved for future use
-    | and currently rejected if configured so unsupported policy does not fail
-    | silently at runtime.
+    | All values are positive major-unit numbers, or null = unlimited. Both the
+    | per-transaction (min/max) and daily-maximum bounds are enforced.
     |
     | debit.*  - last-resort fallback used only when no wallet_limits DB row
     |            matches a debit at all.
@@ -117,7 +115,6 @@ return [
         'debit' => [
             'default_min' => null,
             'default_max' => null,
-            'daily_default_min' => null,
             'daily_default_max' => null,
         ],
 
@@ -125,7 +122,6 @@ return [
             'default' => [
                 'min' => null,
                 'max' => null,
-                'daily_min' => null,
                 'daily_max' => null,
             ],
         ],

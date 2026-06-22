@@ -364,7 +364,7 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `WalletNotActiveException` | operating on an inactive wallet | `getWallet()` |
 | `InvalidAmountException` | non-positive / non-finite / non-numeric amount, an amount too large to store, or one that rounds to zero at the currency's precision | `getAttemptedAmount()`, `getReason()` |
 | `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`, `currency`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
-| `InvalidOperationException` | an operation is semantically invalid (for example same-wallet transfer, or unsupported daily minimum configuration) | `context()` |
+| `InvalidOperationException` | an operation is semantically invalid (for example a same-wallet transfer) | `context()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
 | `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
 | `MissingDefaultCurrencyException` | a currency was omitted but `config('wallet.default_currency')` is not set | — |
@@ -444,11 +444,11 @@ return [
     'daily_usage' => \Alifaraun\Wallet\Support\CounterTableUsage::class,
 
     // Limit rules. All positive major-unit numbers or null (= unlimited).
-    // Daily minimums are rejected if configured; daily maximums are enforced.
+    // Per-transaction (min/max) and daily maximums are enforced.
     'limit_resolver' => \Alifaraun\Wallet\Support\DefaultLimitResolver::class,
     'limits' => [
-        'debit'  => ['default_min' => null, 'default_max' => null, 'daily_default_min' => null, 'daily_default_max' => null],
-        'credit' => ['default' => ['min' => null, 'max' => null, 'daily_min' => null, 'daily_max' => null]],
+        'debit'  => ['default_min' => null, 'default_max' => null, 'daily_default_max' => null],
+        'credit' => ['default' => ['min' => null, 'max' => null, 'daily_max' => null]],
     ],
 
     'ref_prefix' => env('WALLET_REF_PREFIX', 'wlt_'),                     // wallet refs
@@ -533,7 +533,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 | --- | --- |
 | `wallets` | one balance per `(holder, currency)`; `min_balance`, `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
 | `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)`; `wallet_id` FK is `ON DELETE RESTRICT` |
-| `wallet_limits` | debit limit rules (scope + currency + optional type); daily maximums are enforced and daily minimums are rejected |
+| `wallet_limits` | debit limit rules (scope + currency + optional type); per-transaction and daily maximums are enforced |
 | `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks; `wallet_id` FK is `ON DELETE RESTRICT` |
 | `currencies` | optional; publish it with `wallet-currency-migrations` only when using `EloquentCurrencyRepository` |
 
@@ -567,7 +567,7 @@ vendor/bin/pint --test
 | `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, too large to store as an integer minor unit, or smaller than one minor unit so it rounds to zero (also: a non-finite `minBalance`) | Pass a positive, finite amount within range that is at least one minor unit at the currency's precision; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
 | `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref`/`currency` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, `currency` ≤ 10, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
 | `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
-| `InvalidOperationException` | Same-wallet transfer, or a configured daily minimum limit | Use distinct wallets for transfers; remove daily minimum configuration because this release supports daily maximums only. |
+| `InvalidOperationException` | Same-wallet transfer | Use distinct wallets for transfers. |
 | `WalletNotActiveException` | `is_active` is `false` on the wallet (credit/debit/transfer/refund only — `reverse` still works) | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |

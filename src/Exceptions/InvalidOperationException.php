@@ -17,12 +17,4 @@ class InvalidOperationException extends WalletException
             'wallet_id' => $walletId,
         ]);
     }
-
-    public static function unsupportedDailyMinimum(string $currency, string $direction): self
-    {
-        return new self(sprintf('Daily minimum limits are not supported for %s movements in %s.', $direction, $currency), [
-            'currency' => $currency,
-            'direction' => $direction,
-        ]);
-    }
 }

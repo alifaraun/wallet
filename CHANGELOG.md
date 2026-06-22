@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package's own `composer.json` lists those advisory IDs under `config.audit.ignore` solely so the package's
   CI/dev install resolves; Composer reads `config` only from the root project, so this has no effect on apps
   that depend on the package.
+- **Removed the unimplemented daily-minimum limit.** The `daily_default_min` (debit) / `daily_min` (credit)
+  config keys, the `wallet_limits.daily_min_amount` column, and the runtime guard that threw
+  `InvalidOperationException` when either was set are gone. A daily *minimum* was never enforced — only
+  rejected — so it was a confusing placeholder. Per-transaction `min`/`default_min` floors and all daily
+  *maximums* are unchanged. (Pre-release migration edit — no published version shipped the column.)
 - **Foreign keys on `wallet_transactions.wallet_id` and `wallet_daily_usage.wallet_id` are now
   `ON DELETE RESTRICT` (was `CASCADE`).** A DB-level cascade bypassed the model immutability guard and would
   silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete
