@@ -76,26 +76,41 @@ class Wallet extends Model
 
     public function balanceMinor(): int
     {
-        return (int) ($this->attributes['balance'] ?? 0);
+        return $this->readMinor('balance');
     }
 
     public function minBalanceMinor(): int
     {
-        return (int) ($this->attributes['min_balance'] ?? 0);
+        return $this->readMinor('min_balance');
     }
 
     public function setBalanceMinor(int $minor): static
     {
-        $this->attributes['balance'] = $minor;
-        unset($this->classCastCache['balance']);
-
-        return $this;
+        return $this->writeMinor('balance', $minor);
     }
 
     public function setMinBalanceMinor(int $minor): static
     {
-        $this->attributes['min_balance'] = $minor;
-        unset($this->classCastCache['min_balance']);
+        return $this->writeMinor('min_balance', $minor);
+    }
+
+    /**
+     * Read a money column as its raw stored minor-unit integer, bypassing the
+     * major-unit MoneyCast (an absent/null column reads as 0).
+     */
+    protected function readMinor(string $key): int
+    {
+        return (int) ($this->attributes[$key] ?? 0);
+    }
+
+    /**
+     * Write a raw minor-unit integer straight to a money column, clearing the
+     * cast cache so a later major-unit read reflects the new value.
+     */
+    protected function writeMinor(string $key, int $minor): static
+    {
+        $this->attributes[$key] = $minor;
+        unset($this->classCastCache[$key]);
 
         return $this;
     }

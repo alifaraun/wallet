@@ -98,8 +98,7 @@ class WalletManager
             return $existing;
         }
 
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
+        $model = $this->walletModel();
 
         try {
             /** @var Wallet $wallet */
@@ -131,10 +130,7 @@ class WalletManager
 
     protected function findWallet(Model $holder, string $currency): ?Wallet
     {
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
-
-        return $model::query()
+        return $this->walletModel()::query()
             ->where('holder_type', $holder->getMorphClass())
             ->where('holder_id', $holder->getKey())
             ->where('currency', $currency)
@@ -162,10 +158,8 @@ class WalletManager
 
     public function reverse(WalletTransaction $transaction, ?Model $causer = null, ?string $description = null, array $extra = []): WalletTransaction
     {
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
         /** @var Wallet $wallet */
-        $wallet = $model::query()->findOrFail($transaction->wallet_id);
+        $wallet = $this->walletModel()::query()->findOrFail($transaction->wallet_id);
 
         $netMinor = abs((int) $transaction->getRawOriginal('net_amount'));
         $amount = Money::toMajor($netMinor, $wallet->currency);
@@ -212,8 +206,7 @@ class WalletManager
         $this->validateAmount($fee, allowZero: true);
         $this->guardLength('reference', $reference, static::REFERENCE_MAX_LENGTH);
 
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
+        $model = $this->walletModel();
 
         return DB::transaction(function () use ($from, $to, $amount, $causer, $fee, $description, $reference, $extra, $model) {
             // Lock both rows up front in deterministic id order to avoid deadlocks.
@@ -243,8 +236,7 @@ class WalletManager
         $this->guardLength('description', $description, static::DESCRIPTION_MAX_LENGTH);
         $this->guardLength('reference', $reference, static::REFERENCE_MAX_LENGTH);
 
-        /** @var class-string<Wallet> $walletModel */
-        $walletModel = config('wallet.models.wallet', Wallet::class);
+        $walletModel = $this->walletModel();
 
         return DB::transaction(function () use ($wallet, $walletModel, $debit, $amount, $fee, $type, $operation, $causer, $description, $reference, $extra, $enforceLimits, $enforceBalance, $enforceActive): WalletTransaction {
             /** @var Wallet $locked */
@@ -316,8 +308,7 @@ class WalletManager
 
     protected function writeTransaction(Wallet $wallet, bool $debit, int $amountMinor, int $feeMinor, int $signedMinor, string|\BackedEnum $type, ?Model $operation, ?Model $causer, ?string $description, ?string $reference, array $extra): WalletTransaction
     {
-        /** @var class-string<WalletTransaction> $model */
-        $model = config('wallet.models.transaction', WalletTransaction::class);
+        $model = $this->transactionModel();
 
         $balanceBefore = $wallet->balanceMinor();
         $balanceAfter = $balanceBefore + $signedMinor;
@@ -375,37 +366,37 @@ class WalletManager
     {
         $res = $this->limits->resolve($wallet, $wallet->currency, $type);
 
-        if ($res->min !== null && $magnitude < $res->min) {
-            $this->breachTransaction($wallet, $magnitude, 'min', $res->minRule);
-        }
-        if ($res->max !== null && $magnitude > $res->max) {
-            $this->breachTransaction($wallet, $magnitude, 'max', $res->maxRule);
-        }
-
-        $current = $this->usage->total($wallet, true);
-        $projected = $current + $magnitude;
-
-        if ($res->dailyMax !== null && $projected > $res->dailyMax) {
-            $this->breachDaily($wallet, $magnitude, $current, 'max', $res->dailyMaxRule);
-        }
+        $this->enforceBounds($wallet, $magnitude, true, $res->min, $res->max, $res->dailyMax, $res->minRule, $res->maxRule, $res->dailyMaxRule);
     }
 
     protected function enforceCreditLimits(Wallet $wallet, int $magnitude): void
     {
         $bounds = CreditLimits::for($wallet->currency);
 
-        if ($bounds['min'] !== null && $magnitude < $bounds['min']) {
-            $this->breachTransaction($wallet, $magnitude, 'min', null);
+        $this->enforceBounds($wallet, $magnitude, false, $bounds['min'], $bounds['max'], $bounds['daily_max']);
+    }
+
+    /**
+     * Shared per-transaction (min/max) and daily-max enforcement for both
+     * directions. The min/max/dailyMax rules are the matched WalletLimit rows for
+     * debit (so the thrown exception can cite the exact row) and null for credit,
+     * which is config-only with no DB row. $debit selects which daily counter the
+     * projection is checked against.
+     */
+    protected function enforceBounds(Wallet $wallet, int $magnitude, bool $debit, ?int $min, ?int $max, ?int $dailyMax, ?WalletLimit $minRule = null, ?WalletLimit $maxRule = null, ?WalletLimit $dailyMaxRule = null): void
+    {
+        if ($min !== null && $magnitude < $min) {
+            $this->breachTransaction($wallet, $magnitude, 'min', $minRule);
         }
-        if ($bounds['max'] !== null && $magnitude > $bounds['max']) {
-            $this->breachTransaction($wallet, $magnitude, 'max', null);
+        if ($max !== null && $magnitude > $max) {
+            $this->breachTransaction($wallet, $magnitude, 'max', $maxRule);
         }
 
-        $current = $this->usage->total($wallet, false);
+        $current = $this->usage->total($wallet, $debit);
         $projected = $current + $magnitude;
 
-        if ($bounds['daily_max'] !== null && $projected > $bounds['daily_max']) {
-            $this->breachDaily($wallet, $magnitude, $current, 'max', null);
+        if ($dailyMax !== null && $projected > $dailyMax) {
+            $this->breachDaily($wallet, $magnitude, $current, 'max', $dailyMaxRule);
         }
     }
 
@@ -430,6 +421,27 @@ class WalletManager
      | ---------------------------------------------------------------------- */
 
     /**
+     * The configured Wallet model class (host apps may bind a subclass via
+     * config('wallet.models.wallet')).
+     *
+     * @return class-string<Wallet>
+     */
+    protected function walletModel(): string
+    {
+        return config('wallet.models.wallet', Wallet::class);
+    }
+
+    /**
+     * The configured WalletTransaction model class.
+     *
+     * @return class-string<WalletTransaction>
+     */
+    protected function transactionModel(): string
+    {
+        return config('wallet.models.transaction', WalletTransaction::class);
+    }
+
+    /**
      * Whether this wallet already has a transaction with the given reference.
      * Scoped to the wallet (the reference is unique per wallet) and resolved with
      * an existence-only query (`SELECT 1 ... LIMIT 1`) that rides the
@@ -437,10 +449,7 @@ class WalletManager
      */
     protected function referenceExists(Wallet $wallet, string $reference): bool
     {
-        /** @var class-string<WalletTransaction> $model */
-        $model = config('wallet.models.transaction', WalletTransaction::class);
-
-        return $model::query()
+        return $this->transactionModel()::query()
             ->where('wallet_id', $wallet->getKey())
             ->where('reference', $reference)
             ->exists();
