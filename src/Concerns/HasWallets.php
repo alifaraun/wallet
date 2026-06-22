@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 trait HasWallets
 {
     /**
-     * @return MorphMany<Wallet, $this>
+     * @return MorphMany<Wallet>
      */
     public function wallets(): MorphMany
     {
@@ -32,7 +32,10 @@ trait HasWallets
     {
         $currency = WalletManager::resolveCurrency($currency);
 
-        return $this->wallets()->where('currency', $currency)->first();
+        /** @var Wallet|null $wallet */
+        $wallet = $this->wallets()->where('currency', $currency)->first();
+
+        return $wallet;
     }
 
     /**

@@ -55,8 +55,8 @@ It stores money as **integer minor units**, guards every balance change with a *
 
 ## Requirements
 
-- **PHP** 8.1+
-- **Laravel** 10 and 11
+- **PHP** 8.1+ (Laravel 10 supports 8.1–8.3)
+- **Laravel** 10
 - A production database with row-level locking: **MySQL 8+**, **MariaDB 10.5+**, or **PostgreSQL 12+**
   - SQLite is fine for tests (it serializes writers globally).
 
