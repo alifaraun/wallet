@@ -24,14 +24,11 @@ class WalletDailyUsage extends Model
 
     protected $guarded = ['*'];
 
-    protected function casts(): array
-    {
-        // usage_date is kept as a plain 'Y-m-d' string so firstOrCreate lookups
-        // match exactly (a date/datetime cast would reformat and miss the row).
-        return [
-            'total' => 'integer',
-        ];
-    }
+    // usage_date is kept as a plain 'Y-m-d' string so firstOrCreate lookups
+    // match exactly (a date/datetime cast would reformat and miss the row).
+    protected $casts = [
+        'total' => 'integer',
+    ];
 
     public function wallet(): BelongsTo
     {

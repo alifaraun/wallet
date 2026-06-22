@@ -32,17 +32,14 @@ class WalletLimit extends Model
         'priority', 'is_active',
     ];
 
-    protected function casts(): array
-    {
-        return [
-            'min_amount' => MoneyCast::class,
-            'max_amount' => MoneyCast::class,
-            'daily_min_amount' => MoneyCast::class,
-            'daily_max_amount' => MoneyCast::class,
-            'priority' => 'integer',
-            'is_active' => 'boolean',
-        ];
-    }
+    protected $casts = [
+        'min_amount' => MoneyCast::class,
+        'max_amount' => MoneyCast::class,
+        'daily_min_amount' => MoneyCast::class,
+        'daily_max_amount' => MoneyCast::class,
+        'priority' => 'integer',
+        'is_active' => 'boolean',
+    ];
 
     public function wallet(): BelongsTo
     {

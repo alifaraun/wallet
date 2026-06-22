@@ -31,18 +31,15 @@ class WalletTransaction extends Model
 
     protected $guarded = ['*'];
 
-    protected function casts(): array
-    {
-        return [
-            'amount' => MoneyCast::class,
-            'fee' => MoneyCast::class,
-            'net_amount' => MoneyCast::class,
-            'balance_before' => MoneyCast::class,
-            'balance_after' => MoneyCast::class,
-            'debit' => 'boolean',
-            'extra' => 'array',
-        ];
-    }
+    protected $casts = [
+        'amount' => MoneyCast::class,
+        'fee' => MoneyCast::class,
+        'net_amount' => MoneyCast::class,
+        'balance_before' => MoneyCast::class,
+        'balance_after' => MoneyCast::class,
+        'debit' => 'boolean',
+        'extra' => 'array',
+    ];
 
     public function wallet(): BelongsTo
     {

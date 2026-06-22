@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Supported versions: PHP 8.1+ on Laravel 10 and 11.** Models declare casts via the `protected $casts`
+  property (instead of the Laravel 11-only `casts()` method) so casting works identically on both majors,
+  and the two internal `: true` literal return types were relaxed to `: bool` for PHP 8.1. CI runs the
+  PHP 8.1–8.4 × Laravel 10–11 matrix (excluding the unsupported PHP 8.1 × L11 and PHP 8.4 × L10 cells).
 - **Foreign keys on `wallet_transactions.wallet_id` and `wallet_daily_usage.wallet_id` are now
   `ON DELETE RESTRICT` (was `CASCADE`).** A DB-level cascade bypassed the model immutability guard and would
   silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete

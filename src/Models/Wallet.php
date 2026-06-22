@@ -33,15 +33,12 @@ class Wallet extends Model
         'ref', 'name', 'is_active', 'extra',
     ];
 
-    protected function casts(): array
-    {
-        return [
-            'balance' => MoneyCast::class,
-            'min_balance' => MoneyCast::class,
-            'is_active' => 'boolean',
-            'extra' => 'array',
-        ];
-    }
+    protected $casts = [
+        'balance' => MoneyCast::class,
+        'min_balance' => MoneyCast::class,
+        'is_active' => 'boolean',
+        'extra' => 'array',
+    ];
 
     public function holder(): MorphTo
     {
@@ -107,7 +104,7 @@ class Wallet extends Model
      | Guards
      | ---------------------------------------------------------------------- */
 
-    public function checkActive(): true
+    public function checkActive(): bool
     {
         if (!$this->is_active) {
             throw WalletNotActiveException::forWallet($this);
@@ -119,7 +116,7 @@ class Wallet extends Model
     /**
      * Ensure applying a signed minor-unit amount keeps balance >= min_balance.
      */
-    public function checkBalanceAvailable(int $signedMinor): true
+    public function checkBalanceAvailable(int $signedMinor): bool
     {
         if (($this->balanceMinor() + $signedMinor) < $this->minBalanceMinor()) {
             throw InsufficientBalanceException::make($this, $signedMinor, $this->balanceMinor(), $this->minBalanceMinor());
