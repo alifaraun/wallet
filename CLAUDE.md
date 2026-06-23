@@ -22,7 +22,7 @@ vendor/bin/pint                 # auto-fix code style (or: composer format)
 vendor/bin/pint --test          # check style without modifying files
 ```
 
-CI (`.github/workflows/ci.yml`) runs the matrix of PHP 8.2-8.4 × Laravel 11-13 against `phpunit`, plus a
+CI (`.github/workflows/ci.yml`) runs the matrix of PHP 8.1-8.3 × Laravel 10 against `phpunit`, plus a
 separate `phpstan analyse` + `pint --test` job on PHP 8.3. Tests run on SQLite in-memory (via
 `orchestra/testbench`); there's no real DB to set up locally.
 

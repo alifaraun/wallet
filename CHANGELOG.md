@@ -47,10 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (instead of the Laravel 11-only `casts()` method); the two internal `: true` literal return types were
   relaxed to `: bool` for PHP 8.1; and the `wallets()` relation PHPDoc uses Laravel 10's single-argument
   `MorphMany<Wallet>` generic. CI runs the PHP 8.1–8.3 × Laravel 10 matrix.
-- Laravel 10 is in security-maintenance EOL, so its releases carry unpatched framework advisories. The
-  package's own `composer.json` lists those advisory IDs under `config.audit.ignore` solely so the package's
-  CI/dev install resolves; Composer reads `config` only from the root project, so this has no effect on apps
-  that depend on the package.
+- **The supported framework, Laravel 10, is in security-maintenance EOL.** `composer audit` therefore reports
+  advisories against `laravel/framework` itself (pulled into the dev/test environment via
+  `orchestra/testbench`, and the framework the host app already runs). These are framework-version advisories,
+  not issues in this package's own code, and a host application controls its own framework patch level. The
+  package ships no `composer audit` suppression and does not run `composer audit` in CI, so the report you see
+  is unfiltered; clear it by moving the host app — and this package's Laravel support — onto a maintained
+  framework release.
 - **Removed the unimplemented daily-minimum limit.** The `daily_default_min` (debit) / `daily_min` (credit)
   config keys, the `wallet_limits.daily_min_amount` column, and the runtime guard that threw
   `InvalidOperationException` when either was set are gone. A daily *minimum* was never enforced — only

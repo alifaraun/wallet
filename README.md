@@ -59,6 +59,7 @@ It stores money as **integer minor units**, guards every balance change with a *
 - **Laravel** 10
 - A production database with row-level locking: **MySQL 8+**, **MariaDB 10.5+**, or **PostgreSQL 12+**
   - SQLite is fine for tests (it serializes writers globally).
+- **Holder / causer / operation key type:** numeric (auto-incrementing) by default. If those models use **UUID or ULID** keys, set `WALLET_MORPHS=uuid` (or `ulid`) **before** running the migrations — see [Configuration](#configuration).
 
 ---
 
@@ -234,6 +235,8 @@ Wallet::reverse(
 
 A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits, the overdraft floor, and the active-wallet check** — undoing something must always succeed, so you can still reverse a movement after a wallet has been deactivated (`is_active = false`). A transaction can be reversed **at most once**: it uses a deterministic per-wallet reference (`rev_<id>`), so reversing it again — regardless of the causer — throws `DuplicateReferenceException` instead of crediting back twice, and a retry job and a manual admin action can't double-undo it.
 
+> **Reversing a transfer reverses only the leg you pass.** A transfer is two linked rows — a `transfer_out` on the sender and a `transfer_in` on the receiver — and `reverse()` acts on a single transaction. Reversing one leg restores that wallet only and leaves the other side untouched, which leaves the pair unbalanced. To undo a whole transfer, reverse **both** legs (`Wallet::transfer()` returns both), or move the funds back with a compensating `transfer()` in the opposite direction.
+
 > A reversal is itself a movement in the opposite direction, so it counts as **gross** daily usage on that direction (e.g. reversing a debit records a credit-direction movement). It does **not** decrement the original direction's daily total — daily usage tracks volume moved, not a net.
 
 ---
@@ -298,6 +301,8 @@ WalletLimit::create([
 ]);
 ```
 
+> List `currency` **before** the `*_amount` fields (as above). The amount columns are money-cast and read the row's `currency` to know the decimal precision, so a limit row whose amounts are assigned before its currency throws `MissingCurrencyContextException`.
+
 Any bound left `null` (or with no matching rule at all) means **unlimited** — never a hard `0`.
 
 ### Credit limits — config only
@@ -318,8 +323,6 @@ A per-currency block is selected **whole** — it does *not* merge field-by-fiel
 ### Daily window
 
 "Daily" means the calendar day in `config('wallet.daily_window_timezone')` (defaults to your app timezone), so limits reset at **your** midnight rather than the database server's.
-
-Daily **minimum** limits are intentionally unsupported in the current release. If you configure one, the package throws `InvalidOperationException` so dead configuration does not pass silently.
 
 ---
 
@@ -431,6 +434,11 @@ return [
         'limit' => \Alifaraun\Wallet\Models\WalletLimit::class,
         'daily_usage' => \Alifaraun\Wallet\Models\WalletDailyUsage::class,
     ],
+
+    // Polymorphic key type for holder/operation/causer columns. 'numeric'
+    // (default), 'uuid', or 'ulid'. Read by the migrations, so set it before
+    // migrating; all three relations share the type.
+    'morphs' => env('WALLET_MORPHS', 'numeric'),
 
     // Where currency metadata comes from.
     'currency_repository' => \Alifaraun\Wallet\Repositories\ConfigCurrencyRepository::class,

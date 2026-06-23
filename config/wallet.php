@@ -42,6 +42,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Polymorphic key type
+    |--------------------------------------------------------------------------
+    |
+    | Column type for the polymorphic keys the package stores: the wallet
+    | `holder`, and the transaction `operation` and `causer`. 'numeric' (the
+    | default) uses unsignedBigInteger, matching Laravel's default
+    | auto-incrementing models. Set to 'uuid' or 'ulid' if your holders /
+    | causers / operations use string keys.
+    |
+    | This is read by the migrations, so it must be set BEFORE you migrate
+    | (e.g. WALLET_MORPHS=uuid in .env). All three relations share the type;
+    | for a mix of key strategies, publish the migrations and customise them.
+    |
+    */
+
+    'morphs' => env('WALLET_MORPHS', 'numeric'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Currency repository
     |--------------------------------------------------------------------------
     |
