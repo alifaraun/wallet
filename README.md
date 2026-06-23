@@ -142,7 +142,7 @@ $reseller->walletOrCreate('USD'); // Wallet — fetches or creates (idempotent)
 $reseller->walletOrCreate();      // currency omitted -> config('wallet.default_currency')
 ```
 
-> `walletOrCreate()` / `createWallet()` are idempotent **fetch**-or-create: if a wallet for that `(holder, currency)` already exists it's returned as-is. The `name`, `minBalance`, `extra`, and `ref` arguments apply **only when a new wallet is created** — they never update an existing one (change those on the wallet directly).
+> `walletOrCreate()` / `createWallet()` are idempotent **fetch**-or-create: if a wallet for that `(holder, currency)` already exists it's returned as-is. The `name`, `minBalance`, `extra`, and `ref` arguments apply **only when a new wallet is created** — they never update an existing one. `name`, `min_balance`, `is_active` and `extra` can be changed afterwards directly on the wallet (`$wallet->update([...])`); `ref`, `currency` and `balance` are the wallet's immutable identity/ledger fields and cannot be mass-assigned.
 
 Currency codes are case-insensitive here too (`'usd'` resolves the same wallet), and the currency is optional everywhere it's accepted — leave it out to use `config('wallet.default_currency')`. That config key has **no default** and must be set (via `WALLET_DEFAULT_CURRENCY` or directly in `config/wallet.php`); omitting a currency while it is unset throws `MissingDefaultCurrencyException`.
 

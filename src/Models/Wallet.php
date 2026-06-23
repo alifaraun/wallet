@@ -24,13 +24,15 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  */
 class Wallet extends Model
 {
-    // Deliberately excludes currency, holder_type, holder_id, balance and
-    // min_balance: those are set once by the WalletManager via forceFill() and
-    // must never be mass-assignable from request input (repointing a wallet's
-    // holder, or changing its currency, would reinterpret the stored minor-unit
-    // integer at a different precision and silently corrupt the balance).
+    // Deliberately excludes ref, currency, holder_type, holder_id and balance:
+    // those are set once by the WalletManager via forceFill() and must never be
+    // mass-assignable from request input (repointing a wallet's holder, or
+    // changing its currency, would reinterpret the stored minor-unit integer at
+    // a different precision and silently corrupt the balance; ref is the
+    // wallet's stable identity key). name, min_balance, is_active and extra are
+    // editable post-creation via $wallet->update([...]).
     protected $fillable = [
-        'ref', 'name', 'is_active', 'extra',
+        'name', 'min_balance', 'is_active', 'extra',
     ];
 
     protected $casts = [

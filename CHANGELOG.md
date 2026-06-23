@@ -64,9 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete
   now requires clearing history first. (Pre-release migration edit — no published version shipped the
   cascade.)
-- Removed `currency`, `holder_type` and `holder_id` from `Wallet::$fillable` so they can't be mass-assigned
-  from request input (changing a wallet's currency would reinterpret its stored minor-unit balance at a
-  different precision). They are still set once by the manager via `forceFill()`.
+- Removed `currency`, `holder_type`, `holder_id`, `balance` and `ref` from `Wallet::$fillable` so they can't
+  be mass-assigned from request input (changing a wallet's currency would reinterpret its stored minor-unit
+  balance at a different precision; `ref` is the wallet's stable identity key). They are still set once by
+  the manager via `forceFill()`. `name`, `min_balance`, `is_active` and `extra` remain (or, for
+  `min_balance`, are newly) mass-assignable, so a wallet's floor, label, active state and metadata can be
+  edited post-creation via `$wallet->update([...])`.
 - The transfer `fee` is documented as charged to the sender on top of the amount (sender pays
   `amount + fee`, receiver gets `amount`); the fee leaves the system.
 
