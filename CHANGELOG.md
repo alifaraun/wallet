@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `reverse()` now rejects a `transfer_out`/`transfer_in` transaction outright with `InvalidOperationException`, instead of reversing that one leg and unbalancing the pair (the other wallet's matching leg was previously left untouched, since `transfer()` commits both legs atomically and `reverse()` only ever touches one wallet). Undo a transfer with a compensating `transfer()` in the opposite direction instead.
 - The `min_balance` floor is now only enforced on **debits**. A credit's net movement can never be negative
   (fee can't exceed amount), so it can never push balance further below the floor — checking it there only
   ever blocked a wallet from recovering once already below floor (reachable via `reverse()`, which bypasses

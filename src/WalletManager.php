@@ -158,6 +158,16 @@ class WalletManager
 
     public function reverse(WalletTransaction $transaction, ?Model $causer = null, ?string $description = null, array $extra = []): WalletTransaction
     {
+        // transfer() commits both legs (transfer_out/transfer_in) atomically in one
+        // outer transaction, so the pair is never partially recorded. But reverse()
+        // only ever touches one wallet/transaction, so reversing a single leg would
+        // unbalance the pair (the other wallet keeps its side of the transfer).
+        // Refuse outright rather than silently leaving the system unbalanced; the
+        // caller can move the funds back with a compensating transfer() instead.
+        if (in_array($transaction->type, [TransactionType::TRANSFER_OUT->value, TransactionType::TRANSFER_IN->value], true)) {
+            throw InvalidOperationException::cannotReverseTransferLeg($transaction->getKey(), $transaction->type);
+        }
+
         /** @var Wallet $wallet */
         $wallet = $this->walletModel()::query()->findOrFail($transaction->wallet_id);
 

@@ -235,7 +235,7 @@ Wallet::reverse(
 
 A reversal applies the exact opposite of the original's net amount and links back to it (so the original drops out of the `notReversed()` scope). Because it's a correction, it **bypasses limits, the overdraft floor, and the active-wallet check** — undoing something must always succeed, so you can still reverse a movement after a wallet has been deactivated (`is_active = false`). A transaction can be reversed **at most once**: it uses a deterministic per-wallet reference (`rev_<id>`), so reversing it again — regardless of the causer — throws `DuplicateReferenceException` instead of crediting back twice, and a retry job and a manual admin action can't double-undo it.
 
-> **Reversing a transfer reverses only the leg you pass.** A transfer is two linked rows — a `transfer_out` on the sender and a `transfer_in` on the receiver — and `reverse()` acts on a single transaction. Reversing one leg restores that wallet only and leaves the other side untouched, which leaves the pair unbalanced. To undo a whole transfer, reverse **both** legs (`Wallet::transfer()` returns both), or move the funds back with a compensating `transfer()` in the opposite direction.
+> **`reverse()` refuses transfer legs.** A transfer is two linked rows — a `transfer_out` on the sender and a `transfer_in` on the receiver — committed atomically by `transfer()` (both or neither). `reverse()` only ever touches one wallet, so reversing a single leg would unbalance the pair; it throws `InvalidOperationException` instead. To undo a whole transfer, move the funds back with a compensating `transfer()` in the opposite direction — you control the reference, description, and causer on that correction.
 
 > A reversal is itself a movement in the opposite direction, so it counts as **gross** daily usage on that direction (e.g. reversing a debit records a credit-direction movement). It does **not** decrement the original direction's daily total — daily usage tracks volume moved, not a net.
 
@@ -367,7 +367,7 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `WalletNotActiveException` | operating on an inactive wallet | `getWallet()` |
 | `InvalidAmountException` | non-positive / non-finite / non-numeric amount, an amount too large to store, or one that rounds to zero at the currency's precision | `getAttemptedAmount()`, `getReason()` |
 | `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`, `currency`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
-| `InvalidOperationException` | an operation is semantically invalid (for example a same-wallet transfer) | `context()` |
+| `InvalidOperationException` | an operation is semantically invalid (a same-wallet transfer, or `reverse()` on a `transfer_out`/`transfer_in` leg) | `context()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
 | `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
 | `MissingDefaultCurrencyException` | a currency was omitted but `config('wallet.default_currency')` is not set | — |
@@ -575,7 +575,7 @@ vendor/bin/pint --test
 | `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, too large to store as an integer minor unit, or smaller than one minor unit so it rounds to zero (also: a non-finite `minBalance`) | Pass a positive, finite amount within range that is at least one minor unit at the currency's precision; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
 | `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref`/`currency` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, `currency` ≤ 10, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
 | `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
-| `InvalidOperationException` | Same-wallet transfer | Use distinct wallets for transfers. |
+| `InvalidOperationException` | Same-wallet transfer, or `reverse()` called on a `transfer_out`/`transfer_in` leg | Use distinct wallets for transfers; undo a transfer with a compensating `transfer()` instead of `reverse()`. |
 | `WalletNotActiveException` | `is_active` is `false` on the wallet (credit/debit/transfer/refund only — `reverse` still works) | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |
