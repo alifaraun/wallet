@@ -289,7 +289,13 @@ class WalletManager
                     : $this->enforceCreditLimits($locked, $magnitude);
             }
 
-            if ($enforceBalance) {
+            // Debit-only: a credit's signedMinor is never negative (fee can't
+            // exceed amount, checked above), so a credit can never push balance
+            // further below min_balance — only toward or past it. Checking it
+            // there would only ever block a wallet from recovering once it's
+            // already below floor (e.g. after a reverse(), which bypasses this
+            // check by design), never prevent the floor from being breached.
+            if ($enforceBalance && $debit) {
                 $locked->checkBalanceAvailable($signedMinor);
             }
 

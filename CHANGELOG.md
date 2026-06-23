@@ -83,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `min_balance` floor is now only enforced on **debits**. A credit's net movement can never be negative
+  (fee can't exceed amount), so it can never push balance further below the floor — checking it there only
+  ever blocked a wallet from recovering once already below floor (reachable via `reverse()`, which bypasses
+  the floor by design), turning a temporary dip into a stuck wallet that needed one lump-sum credit instead
+  of allowing partial repayment.
 - The unique `(wallet_id, reference)` index closes the NULL-causer gap that the old composite index on
   `(merchant_reference, causer_type, causer_id)` left open.
 - Nested transactions (transfer legs) no longer multiply `transaction_attempts` retries; the outermost

@@ -107,6 +107,47 @@ class AmountValidationTest extends TestCase
         $this->assertSame(1050.0, $wallet->refresh()->balance);
     }
 
+    public function test_zero_and_negative_refund_amounts_are_rejected(): void
+    {
+        $holder = $this->makeHolder();
+        $wallet = $this->manager()->createWallet($holder, 'USD');
+
+        try {
+            $this->manager()->refund($wallet, 0, operation: $holder);
+            $this->fail('Expected InvalidAmountException for a zero refund');
+        } catch (InvalidAmountException $e) {
+            $this->assertSame(0.0, $e->getAttemptedAmount());
+        }
+
+        try {
+            $this->manager()->refund($wallet, -10.00, operation: $holder);
+            $this->fail('Expected InvalidAmountException for a negative refund');
+        } catch (InvalidAmountException $e) {
+            $this->assertSame(-10.0, $e->getAttemptedAmount());
+        }
+    }
+
+    public function test_zero_and_negative_transfer_amounts_are_rejected(): void
+    {
+        $from = $this->manager()->createWallet($this->makeHolder('A'), 'USD');
+        $to = $this->manager()->createWallet($this->makeHolder('B'), 'USD');
+        $this->manager()->credit($from, 100.00);
+
+        try {
+            $this->manager()->transfer($from, $to, 0);
+            $this->fail('Expected InvalidAmountException for a zero transfer');
+        } catch (InvalidAmountException $e) {
+            $this->assertSame(0.0, $e->getAttemptedAmount());
+        }
+
+        try {
+            $this->manager()->transfer($from, $to, -5.00);
+            $this->fail('Expected InvalidAmountException for a negative transfer');
+        } catch (InvalidAmountException $e) {
+            $this->assertSame(-5.0, $e->getAttemptedAmount());
+        }
+    }
+
     public function test_non_finite_min_balance_is_rejected_on_wallet_creation(): void
     {
         // min_balance may be negative (overdraft) but must still be finite — an
