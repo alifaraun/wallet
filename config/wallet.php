@@ -16,12 +16,13 @@ return [
     |--------------------------------------------------------------------------
     |
     | Passed to DB::transaction($callback, $attempts). Laravel auto-retries the
-    | whole closure on deadlock / lock-wait. Bump to 3-5 under heavy contention
-    | on hot wallets.
+    | whole closure on deadlock / lock-wait (a retry is safe: the whole movement
+    | rolls back first, so nothing is double-applied). Defaults to 3; raise to 5+
+    | under heavy contention on hot wallets, or set 1 to disable retries.
     |
     */
 
-    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 1),
+    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 3),
 
     /*
     |--------------------------------------------------------------------------
@@ -39,6 +40,25 @@ return [
         'limit' => WalletLimit::class,
         'daily_usage' => WalletDailyUsage::class,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Polymorphic key type
+    |--------------------------------------------------------------------------
+    |
+    | Column type for the polymorphic keys the package stores: the wallet
+    | `holder`, and the transaction `operation` and `causer`. 'numeric' (the
+    | default) uses unsignedBigInteger, matching Laravel's default
+    | auto-incrementing models. Set to 'uuid' or 'ulid' if your holders /
+    | causers / operations use string keys.
+    |
+    | This is read by the migrations, so it must be set BEFORE you migrate
+    | (e.g. WALLET_MORPHS=uuid in .env). All three relations share the type;
+    | for a mix of key strategies, publish the migrations and customise them.
+    |
+    */
+
+    'morphs' => env('WALLET_MORPHS', 'numeric'),
 
     /*
     |--------------------------------------------------------------------------
@@ -100,10 +120,8 @@ return [
     | Limits
     |--------------------------------------------------------------------------
     |
-    | All values are positive major-unit numbers, or null = unlimited.
-    | Daily maximums are enforced. Daily minimums are reserved for future use
-    | and currently rejected if configured so unsupported policy does not fail
-    | silently at runtime.
+    | All values are positive major-unit numbers, or null = unlimited. Both the
+    | per-transaction (min/max) and daily-maximum bounds are enforced.
     |
     | debit.*  - last-resort fallback used only when no wallet_limits DB row
     |            matches a debit at all.
@@ -117,7 +135,6 @@ return [
         'debit' => [
             'default_min' => null,
             'default_max' => null,
-            'daily_default_min' => null,
             'daily_default_max' => null,
         ],
 
@@ -125,7 +142,6 @@ return [
             'default' => [
                 'min' => null,
                 'max' => null,
-                'daily_min' => null,
                 'daily_max' => null,
             ],
         ],
@@ -147,5 +163,22 @@ return [
 
     // Timezone used for the calendar-day boundary of daily limits.
     'daily_window_timezone' => env('WALLET_DAILY_TIMEZONE', config('app.timezone', 'UTC')),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Low balance warning
+    |--------------------------------------------------------------------------
+    |
+    | Each wallet may set its own `low_balance_threshold` (null = disabled, the
+    | default) and `low_balance_mode`. A wallet with no mode of its own falls
+    | back to this default. 'once' fires only when balance crosses below the
+    | threshold; 'always' fires on every balance-decreasing movement while
+    | balance stays at or below it.
+    |
+    */
+
+    'low_balance' => [
+        'default_mode' => env('WALLET_LOW_BALANCE_DEFAULT_MODE', 'once'),
+    ],
 
 ];

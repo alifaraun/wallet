@@ -14,7 +14,7 @@ namespace Alifaraun\Wallet\Support;
 class CreditLimits
 {
     /**
-     * @return array{min: ?int, max: ?int, daily_min: ?int, daily_max: ?int}
+     * @return array{min: ?int, max: ?int, daily_max: ?int}
      */
     public static function for(string $currency): array
     {
@@ -27,7 +27,6 @@ class CreditLimits
         return [
             'min' => self::minor($bounds['min'] ?? null, $currency),
             'max' => self::minor($bounds['max'] ?? null, $currency),
-            'daily_min' => self::minor($bounds['daily_min'] ?? null, $currency),
             'daily_max' => self::minor($bounds['daily_max'] ?? null, $currency),
         ];
     }

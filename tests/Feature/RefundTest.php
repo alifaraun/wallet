@@ -24,7 +24,7 @@ class RefundTest extends TestCase
 
     public function test_refund_is_limit_checked_like_a_credit(): void
     {
-        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 10.00, 'daily_min' => null, 'daily_max' => null]);
+        config()->set('wallet.limits.credit.USD', ['min' => null, 'max' => 10.00, 'daily_max' => null]);
 
         $holder = $this->makeHolder();
         $wallet = $this->manager()->createWallet($holder, 'USD');

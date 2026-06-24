@@ -5,79 +5,71 @@ All notable changes to `alifaraun/wallet` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 2026-06-24
+
+First public release.
 
 ### Added
 
-- Initial release: multi-currency wallets, polymorphic holders, debit/credit/transfer/reverse/refund
-  operations, direction-aware limits (DB hierarchy for debit, config for credit), per-wallet overdraft,
-  pessimistic-lock concurrency, O(1) daily-usage tracking, swappable currency repository, and an
-  events-based notification hook.
-- `extra` JSON column on `wallets`, settable via `createWallet()`/`walletOrCreate()`, for app-specific
-  per-wallet metadata.
-- `USDT` added to the default currency config (6 decimals).
-- `WalletHolder::walletOrFail()` — fetch a holder's wallet or throw `WalletNotFoundException`.
-- `credit`/`debit`/`refund`/`transfer` accept amounts and fees as `int|float|string`; a non-numeric
-  string now throws `InvalidAmountException` instead of a raw `TypeError`.
-- `currency` is now optional on `createWallet()`/`walletOrCreate()`/`wallet()`/`walletOrFail()`,
-  falling back to `config('wallet.default_currency')`. That key now has **no hardcoded default** (set
-  `WALLET_DEFAULT_CURRENCY`); omitting a currency while it is unset throws the new
-  `MissingDefaultCurrencyException` instead of silently picking a currency.
-- `transaction_ref_prefix` config (default `txn_`) for auto-generated transaction references.
-- `InvalidAttributeException` — caller-supplied strings (`reference`, `type`, `description`, wallet
-  `name`/`ref`) are length-checked up front, so an over-long value throws a typed exception instead of
-  surfacing as a raw database error.
-- `DuplicateReferenceException` — reusing a `reference` already present on a wallet is now rejected with a
-  typed exception (carrying `getReference()` / `getWallet()`) instead of silently replaying. Enforced by an
-  existence-only pre-check inside the wallet lock and the `(wallet_id, reference)` unique index as a race
-  backstop.
-- `transfer()` now accepts an optional `reference` (idempotency key). It keys both legs, so a replayed
-  transfer is rejected at the sender with `DuplicateReferenceException` and the whole transfer rolls back
-  instead of moving money twice.
-- `Money::toMinor()` now rejects amounts that would overflow the integer minor-unit range with
-  `InvalidAmountException` instead of silently wrapping/zeroing at the float→int cast.
-- `ConfigCurrencyRepository` now validates each currency's `decimals` (non-negative integer) and throws a
-  clear error on a malformed entry instead of letting `(int) null` resolve to `0` and corrupt amounts.
-- `createWallet()` now rejects a non-finite `minBalance` with `InvalidAmountException` (a negative floor is
-  still allowed for overdraft).
+- **Multi-currency wallets.** One wallet per `(holder, currency)` pair; the holder is polymorphic (any
+  Eloquent model via `HasWallets`). Money is stored as signed `BIGINT` minor units and exposed as
+  major-unit numbers through `MoneyCast`; amounts and fees may be passed as `int`, `float`, or numeric
+  `string`.
+- **Core operations:** `credit`, `debit`, `transfer` (two same-currency wallets, atomic, optional fee
+  charged to the sender), `refund` (a limit-checked credit tied to an `operation`), and `reverse` (undoes
+  a transaction's exact net effect; bypasses limits, the balance floor, and the active-wallet check by
+  design; refuses to reverse a single leg of a `transfer` with `InvalidOperationException`; can be applied
+  to a given transaction at most once via a deterministic per-wallet reference).
+- **Concurrency safety** via `SELECT ... FOR UPDATE` inside `DB::transaction()` around every balance
+  change; `transfer()` locks both wallet rows up front in deterministic `id` order to avoid deadlocks.
+  Deadlock/lock-wait auto-retry is on by default (`transaction_attempts` = 3).
+- **Direction-aware limits:** debit limits resolve through a DB-backed override hierarchy (specific wallet
+  -> holder-type default -> global default -> config fallback, via `wallet_limits`); credit limits are
+  config-only, keyed by currency with a `default` fallback. Both enforce per-transaction (min/max) and
+  daily-maximum bounds against the movement's net balance impact (amount ± fee). `DuplicateWalletLimitException`
+  keeps at most one `wallet_limits` row per `(wallet_id, holder_type, currency)` scope.
+- **Per-wallet overdraft** via `min_balance` (default `0`, may be negative for a credit line), enforced on
+  debits only.
+- **Low balance warning.** An optional `low_balance_threshold` and `low_balance_mode` (`once` or `always`)
+  per wallet; the `LowBalanceWarning` event fires after commit whenever a balance-decreasing movement
+  (`debit`, a `transfer_out` leg, or a `reverse()` that undoes a credit) leaves the wallet at or below its
+  threshold. Derived purely from each movement's own `balance_before`/`balance_after` — no extra state to
+  track or race on.
+- **Idempotency.** Every transaction carries a non-null `reference`, unique per wallet
+  (`(wallet_id, reference)`); reusing one throws `DuplicateReferenceException` instead of replaying.
+  `transfer()` accepts a `reference` that keys both legs, so a replay rolls back the whole transfer.
+  Omitting a reference mints a globally-unique ULID, safe to use as a public identifier on its own.
+- **O(1) daily-usage tracking** via the `wallet_daily_usage` counter table (`CounterTableUsage`, the
+  default), with a zero-extra-table `SUM()`-over-the-ledger fallback (`LedgerSumUsage`) for low-traffic
+  setups. "Daily" means the calendar day in `config('wallet.daily_window_timezone')`. Reversals never
+  count toward daily usage in either tracker (a correction is not volume).
+- **Swappable currency source:** the default `ConfigCurrencyRepository` reads `config('wallet.currencies')`
+  (zero tables); `EloquentCurrencyRepository` reads an optional `currencies` table instead. Currency
+  `decimals` are capped at 15 (`Money::MAX_DECIMALS`) — the limit of what a float can represent exactly at
+  the `MoneyCast` boundary.
+- **Safe-integer money guarantees.** Every stored minor-unit value (amount, fee, net amount, balance) is
+  kept within ±2⁵³ (`Money::MAX_SAFE_MINOR`); an amount, a resulting balance, or a currency precision
+  beyond that range throws `InvalidAmountException` rather than risking silent precision loss. An amount
+  that is positive in major units but rounds to zero minor units is rejected the same way.
+  String inputs (`reference`, `type`, `description`, wallet `name`/`ref`, `currency`) are length-checked
+  up front against their column widths, and the `extra` JSON bag on wallets/transactions is capped at
+  `WalletManager::EXTRA_MAX_LENGTH` encoded characters — all surfacing as typed exceptions instead of raw
+  database errors.
+- **Every moving part is a swappable contract** bound from `config('wallet.*')`: `CurrencyRepository`,
+  `LimitResolver`, `DailyUsageTracker`, and all four Eloquent models (`wallet`, `transaction`, `limit`,
+  `daily_usage`) can be overridden with a subclass or a different implementation without forking the
+  package.
+- **Events, not notifications:** `WalletCreated` and `TransactionRecorded` dispatch after commit (so
+  listeners never observe a rolled-back movement); `LimitBreached` dispatches synchronously just before a
+  limit exception propagates; `LowBalanceWarning` dispatches after commit.
+- **Immutable ledger.** `WalletTransaction` and `WalletDailyUsage` block direct create/update/delete outside
+  the wallet manager (a developer guardrail, not a security boundary — see
+  [Concurrency & high traffic](README.md#concurrency--high-traffic)). The `wallet_transactions` and
+  `wallet_daily_usage` foreign keys are `ON DELETE RESTRICT` so a wallet with history can't be silently
+  hard-deleted; retire a wallet with `is_active = false` instead.
+- **Configurable polymorphic key type** (`WALLET_MORPHS=numeric|uuid|ulid`) for the wallet `holder` and the
+  transaction `operation`/`causer`, read by the migrations.
+- Typed exceptions throughout: every failure extends `WalletException` (`context(): array`) and carries
+  typed getters returning major-unit values — see [Exceptions](README.md#exceptions) for the full list.
 
-### Changed
-
-- **Foreign keys on `wallet_transactions.wallet_id` and `wallet_daily_usage.wallet_id` are now
-  `ON DELETE RESTRICT` (was `CASCADE`).** A DB-level cascade bypassed the model immutability guard and would
-  silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete
-  now requires clearing history first. (Pre-release migration edit — no published version shipped the
-  cascade.)
-- Removed `currency`, `holder_type` and `holder_id` from `Wallet::$fillable` so they can't be mass-assigned
-  from request input (changing a wallet's currency would reinterpret its stored minor-unit balance at a
-  different precision). They are still set once by the manager via `forceFill()`.
-- The transfer `fee` is documented as charged to the sender on top of the amount (sender pays
-  `amount + fee`, receiver gets `amount`); the fee leaves the system.
-
-- Renamed the transaction `merchant_reference` column/argument to **`reference`**, made it **non-null**
-  and **unique per wallet** (`(wallet_id, reference)`). When no reference is supplied, a unique ULID is
-  generated, so every transaction has a stable public identifier. Reusing a reference on a wallet is
-  **rejected** (`DuplicateReferenceException`) — **independent of the causer** — rather than replaying.
-- A transaction can be reversed **at most once**: `reverse()` uses a deterministic per-wallet reference
-  (`rev_<id>`), so a second reverse — regardless of the causer — throws `DuplicateReferenceException`
-  instead of crediting back twice.
-
-### Fixed
-
-- The unique `(wallet_id, reference)` index closes the NULL-causer gap that the old composite index on
-  `(merchant_reference, causer_type, causer_id)` left open.
-- Nested transactions (transfer legs) no longer multiply `transaction_attempts` retries; the outermost
-  transaction owns the deadlock retry.
-- An amount that is positive in major units but rounds to **zero** minor units (e.g. `0.004` USD) is now
-  rejected with `InvalidAmountException` instead of recording a silent no-op transaction and consuming any
-  caller-supplied idempotency `reference`.
-- `reverse()` now bypasses the active-wallet check (as well as limits and the balance floor), so a movement
-  can still be corrected after its wallet is deactivated (`is_active = false`); previously this threw
-  `WalletNotActiveException`.
-- `LedgerSumUsage` now computes the daily window in the app timezone (matching how `created_at` is stored)
-  instead of UTC. Under a non-UTC `app.timezone`, movements near the day boundary were misattributed and
-  could slip past daily maximums; the default `CounterTableUsage` was unaffected.
-- `Money::toMinor()` overflow guard now compares against `2**63` rather than `PHP_INT_MAX` (which promotes
-  to `2**63` as a float), closing an off-by-one at the exact boundary before an unsafe `(int)` cast.
-- `createWallet()` length-checks the `currency` code (≤ 10) up front, so an over-long code throws
-  `InvalidAttributeException` instead of a raw database error.
+PHP 8.1+ on Laravel 10 (PHP 8.1–8.3) — see [Requirements](README.md#requirements) for the full list.

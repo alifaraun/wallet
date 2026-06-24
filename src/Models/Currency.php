@@ -18,11 +18,8 @@ class Currency extends Model
 {
     protected $fillable = ['code', 'symbol', 'decimals', 'is_active'];
 
-    protected function casts(): array
-    {
-        return [
-            'decimals' => 'integer',
-            'is_active' => 'boolean',
-        ];
-    }
+    protected $casts = [
+        'decimals' => 'integer',
+        'is_active' => 'boolean',
+    ];
 }

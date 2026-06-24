@@ -5,8 +5,10 @@ namespace Alifaraun\Wallet;
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
 use Alifaraun\Wallet\Contracts\DailyUsageTracker;
 use Alifaraun\Wallet\Contracts\LimitResolver;
+use Alifaraun\Wallet\Enums\LowBalanceMode;
 use Alifaraun\Wallet\Enums\TransactionType;
 use Alifaraun\Wallet\Events\LimitBreached;
+use Alifaraun\Wallet\Events\LowBalanceWarning;
 use Alifaraun\Wallet\Events\TransactionRecorded;
 use Alifaraun\Wallet\Events\WalletCreated;
 use Alifaraun\Wallet\Exceptions\CurrencyMismatchException;
@@ -23,6 +25,7 @@ use Alifaraun\Wallet\Models\WalletLimit;
 use Alifaraun\Wallet\Models\WalletTransaction;
 use Alifaraun\Wallet\Support\CreditLimits;
 use Alifaraun\Wallet\Support\Money;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -47,6 +50,14 @@ class WalletManager
 
     public const CURRENCY_MAX_LENGTH = 10;
 
+    /**
+     * Max encoded-JSON length for caller-supplied `extra` bags (on wallets and
+     * transactions). Generous enough for real metadata, but a hard ceiling so a
+     * hostile caller can't park multi-megabyte blobs in the ledger. Override in a
+     * subclass if you genuinely need more.
+     */
+    public const EXTRA_MAX_LENGTH = 65535;
+
     public function __construct(protected CurrencyRepository $currencies, protected LimitResolver $limits, protected DailyUsageTracker $usage) {}
 
     /**
@@ -70,7 +81,7 @@ class WalletManager
      | Wallet creation
      | ---------------------------------------------------------------------- */
 
-    public function createWallet(Model $holder, ?string $currency = null, ?string $name = null, float $minBalance = 0.0, ?string $ref = null, array $extra = []): Wallet
+    public function createWallet(Model $holder, ?string $currency = null, ?string $name = null, float $minBalance = 0.0, ?string $ref = null, array $extra = [], int|float|string|null $lowBalanceThreshold = null, string|LowBalanceMode|null $lowBalanceMode = null): Wallet
     {
         $currency = static::resolveCurrency($currency);
 
@@ -82,12 +93,21 @@ class WalletManager
 
         $this->guardLength('name', $name, static::WALLET_NAME_MAX_LENGTH);
         $this->guardLength('ref', $ref, static::WALLET_REF_MAX_LENGTH);
+        $this->guardExtra($extra);
 
         // min_balance may be negative (overdraft) so it bypasses validateAmount's
         // positivity rule, but it must still be a finite number — otherwise an
         // INF/NAN floor would be silently cast to 0 minor units.
         if (!is_finite($minBalance)) {
             throw InvalidAmountException::notFinite($minBalance);
+        }
+
+        // The warning threshold is a plain magnitude (no overdraft-style sign
+        // meaning), but null (disabled) must stay distinguishable from 0 (warn
+        // at-or-below zero balance) — so this is validated/converted separately
+        // from validateAmount(), which rejects null outright.
+        if ($lowBalanceThreshold !== null && !is_finite((float) $lowBalanceThreshold)) {
+            throw InvalidAmountException::notFinite((float) $lowBalanceThreshold);
         }
 
         // Idempotent fetch-or-create: if a wallet for this (holder, currency)
@@ -98,8 +118,7 @@ class WalletManager
             return $existing;
         }
 
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
+        $model = $this->walletModel();
 
         try {
             /** @var Wallet $wallet */
@@ -112,9 +131,14 @@ class WalletManager
                 'currency' => $currency,
                 'is_active' => true,
                 'extra' => $extra ?: null,
+                // The model's native enum cast validates a raw string against
+                // LowBalanceMode on write (PHP's ValueError on a typo), same as
+                // assigning it directly via $wallet->low_balance_mode.
+                'low_balance_mode' => $lowBalanceMode,
             ]);
             $wallet->setBalanceMinor(0);
             $wallet->setMinBalanceMinor(Money::toMinor($minBalance, $currency));
+            $wallet->setLowBalanceThresholdMinor($lowBalanceThreshold !== null ? Money::toMinor($lowBalanceThreshold, $currency) : null);
             $wallet->save();
         } catch (QueryException $e) {
             // Lost a race against a concurrent create; return the winner.
@@ -131,10 +155,7 @@ class WalletManager
 
     protected function findWallet(Model $holder, string $currency): ?Wallet
     {
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
-
-        return $model::query()
+        return $this->walletModel()::query()
             ->where('holder_type', $holder->getMorphClass())
             ->where('holder_id', $holder->getKey())
             ->where('currency', $currency)
@@ -162,10 +183,18 @@ class WalletManager
 
     public function reverse(WalletTransaction $transaction, ?Model $causer = null, ?string $description = null, array $extra = []): WalletTransaction
     {
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
+        // transfer() commits both legs (transfer_out/transfer_in) atomically in one
+        // outer transaction, so the pair is never partially recorded. But reverse()
+        // only ever touches one wallet/transaction, so reversing a single leg would
+        // unbalance the pair (the other wallet keeps its side of the transfer).
+        // Refuse outright rather than silently leaving the system unbalanced; the
+        // caller can move the funds back with a compensating transfer() instead.
+        if (in_array($transaction->type, [TransactionType::TRANSFER_OUT->value, TransactionType::TRANSFER_IN->value], true)) {
+            throw InvalidOperationException::cannotReverseTransferLeg($transaction->getKey(), $transaction->type);
+        }
+
         /** @var Wallet $wallet */
-        $wallet = $model::query()->findOrFail($transaction->wallet_id);
+        $wallet = $this->walletModel()::query()->findOrFail($transaction->wallet_id);
 
         $netMinor = abs((int) $transaction->getRawOriginal('net_amount'));
         $amount = Money::toMajor($netMinor, $wallet->currency);
@@ -212,8 +241,7 @@ class WalletManager
         $this->validateAmount($fee, allowZero: true);
         $this->guardLength('reference', $reference, static::REFERENCE_MAX_LENGTH);
 
-        /** @var class-string<Wallet> $model */
-        $model = config('wallet.models.wallet', Wallet::class);
+        $model = $this->walletModel();
 
         return DB::transaction(function () use ($from, $to, $amount, $causer, $fee, $description, $reference, $extra, $model) {
             // Lock both rows up front in deterministic id order to avoid deadlocks.
@@ -242,11 +270,16 @@ class WalletManager
         $this->guardLength('type', TransactionType::normalize($type), static::TYPE_MAX_LENGTH);
         $this->guardLength('description', $description, static::DESCRIPTION_MAX_LENGTH);
         $this->guardLength('reference', $reference, static::REFERENCE_MAX_LENGTH);
+        $this->guardExtra($extra);
 
-        /** @var class-string<Wallet> $walletModel */
-        $walletModel = config('wallet.models.wallet', Wallet::class);
+        $walletModel = $this->walletModel();
 
         return DB::transaction(function () use ($wallet, $walletModel, $debit, $amount, $fee, $type, $operation, $causer, $description, $reference, $extra, $enforceLimits, $enforceBalance, $enforceActive): WalletTransaction {
+            // One instant for the whole movement, so the daily-usage enforcement
+            // read and the usage write resolve to the same calendar day even if the
+            // wall clock crosses midnight between them.
+            $at = now()->toImmutable();
+
             /** @var Wallet $locked */
             $locked = $walletModel::query()->whereKey($wallet->getKey())->lockForUpdate()->firstOrFail();
 
@@ -293,31 +326,104 @@ class WalletManager
 
             if ($enforceLimits) {
                 $debit
-                    ? $this->enforceDebitLimits($locked, $magnitude, $type)
-                    : $this->enforceCreditLimits($locked, $magnitude);
+                    ? $this->enforceDebitLimits($locked, $magnitude, $at)
+                    : $this->enforceCreditLimits($locked, $magnitude, $at);
             }
 
-            if ($enforceBalance) {
+            // Debit-only: a credit's signedMinor is never negative (fee can't
+            // exceed amount, checked above), so a credit can never push balance
+            // further below min_balance — only toward or past it. Checking it
+            // there would only ever block a wallet from recovering once it's
+            // already below floor (e.g. after a reverse(), which bypasses this
+            // check by design), never prevent the floor from being breached.
+            if ($enforceBalance && $debit) {
                 $locked->checkBalanceAvailable($signedMinor);
+            }
+
+            // Keep every stored minor value within the exact-integer range so the
+            // balance round-trips through the MoneyCast float boundary without
+            // silent precision loss. This is a storage-integrity guard, not a
+            // business rule, so it applies even to reversals (which bypass limits
+            // and the floor). The running sum can't overflow PHP's int here: every
+            // prior write kept the balance within MAX_SAFE_MINOR.
+            $newBalanceMinor = $locked->balanceMinor() + $signedMinor;
+            if (abs($newBalanceMinor) > Money::MAX_SAFE_MINOR) {
+                throw InvalidAmountException::balanceOverflow(Money::toMajor($newBalanceMinor, $currency));
             }
 
             $txn = $this->writeTransaction($locked, $debit, $amountMinor, $feeMinor, $signedMinor, $type, $operation, $causer, $description, $reference, $extra);
 
-            $locked->setBalanceMinor($locked->balanceMinor() + $signedMinor);
+            $locked->setBalanceMinor($newBalanceMinor);
             $locked->save();
 
-            $this->usage->record($locked, $debit, $magnitude);
+            // Daily usage exists only to enforce daily limits, so a movement that
+            // bypasses limits (reverse()) records none: a correction is not volume.
+            // Both trackers agree — LedgerSumUsage excludes reverse rows to match.
+            if ($enforceLimits) {
+                $this->usage->record($locked, $debit, $magnitude, $at);
+            }
 
             TransactionRecorded::dispatch($txn, $locked);
+
+            // $debit is exactly "this movement decreases balance" (a debit's
+            // signedMinor is always strictly negative; a credit's is always >= 0,
+            // fee can't exceed amount — enforced above), so it's the correct,
+            // name-agnostic gate here. Keying off operation type instead would be
+            // wrong: refund() is a credit-direction movement despite its name, and
+            // reverse() can be either direction depending on what it undoes.
+            if ($debit) {
+                $this->maybeWarnLowBalance($locked, $txn);
+            }
 
             return $txn;
         }, $this->attempts());
     }
 
+    /**
+     * Fire LowBalanceWarning when this movement leaves the wallet at or below
+     * its configured threshold. Both modes are derived purely from this single
+     * movement's own balance_before/balance_after (already computed above) and
+     * the wallet's threshold — no extra "already warned" state to store or race
+     * on: 'once' re-arms for free the next time balance recovers above the
+     * threshold and crosses below it again, because the ledger itself is the
+     * source of truth for "before".
+     */
+    protected function maybeWarnLowBalance(Wallet $wallet, WalletTransaction $txn): void
+    {
+        $thresholdMinor = $wallet->lowBalanceThresholdMinor();
+
+        if ($thresholdMinor === null) {
+            return;
+        }
+
+        $balanceAfterMinor = (int) $txn->getRawOriginal('balance_after');
+
+        if ($balanceAfterMinor > $thresholdMinor) {
+            return;
+        }
+
+        $balanceBeforeMinor = (int) $txn->getRawOriginal('balance_before');
+        $mode = $wallet->lowBalanceMode();
+
+        if ($mode === LowBalanceMode::ONCE && $balanceBeforeMinor <= $thresholdMinor) {
+            return;
+        }
+
+        $currency = $wallet->currency;
+
+        LowBalanceWarning::dispatch(
+            $wallet,
+            $txn,
+            Money::toMajor($thresholdMinor, $currency),
+            Money::toMajor($balanceBeforeMinor, $currency),
+            Money::toMajor($balanceAfterMinor, $currency),
+            $mode,
+        );
+    }
+
     protected function writeTransaction(Wallet $wallet, bool $debit, int $amountMinor, int $feeMinor, int $signedMinor, string|\BackedEnum $type, ?Model $operation, ?Model $causer, ?string $description, ?string $reference, array $extra): WalletTransaction
     {
-        /** @var class-string<WalletTransaction> $model */
-        $model = config('wallet.models.transaction', WalletTransaction::class);
+        $model = $this->transactionModel();
 
         $balanceBefore = $wallet->balanceMinor();
         $balanceAfter = $balanceBefore + $signedMinor;
@@ -371,49 +477,41 @@ class WalletManager
      | Limit enforcement
      | ---------------------------------------------------------------------- */
 
-    protected function enforceDebitLimits(Wallet $wallet, int $magnitude, string|\BackedEnum $type): void
+    protected function enforceDebitLimits(Wallet $wallet, int $magnitude, CarbonInterface $at): void
     {
-        $res = $this->limits->resolve($wallet, $wallet->currency, $type);
+        $res = $this->limits->resolve($wallet, $wallet->currency);
 
-        if ($res->min !== null && $magnitude < $res->min) {
-            $this->breachTransaction($wallet, $magnitude, 'min', $res->minRule);
-        }
-        if ($res->max !== null && $magnitude > $res->max) {
-            $this->breachTransaction($wallet, $magnitude, 'max', $res->maxRule);
-        }
-
-        if ($res->dailyMin !== null) {
-            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'debit');
-        }
-
-        $current = $this->usage->total($wallet, true);
-        $projected = $current + $magnitude;
-
-        if ($res->dailyMax !== null && $projected > $res->dailyMax) {
-            $this->breachDaily($wallet, $magnitude, $current, 'max', $res->dailyMaxRule);
-        }
+        $this->enforceBounds($wallet, $magnitude, true, $res->min, $res->max, $res->dailyMax, $at, $res->minRule, $res->maxRule, $res->dailyMaxRule);
     }
 
-    protected function enforceCreditLimits(Wallet $wallet, int $magnitude): void
+    protected function enforceCreditLimits(Wallet $wallet, int $magnitude, CarbonInterface $at): void
     {
         $bounds = CreditLimits::for($wallet->currency);
 
-        if ($bounds['min'] !== null && $magnitude < $bounds['min']) {
-            $this->breachTransaction($wallet, $magnitude, 'min', null);
+        $this->enforceBounds($wallet, $magnitude, false, $bounds['min'], $bounds['max'], $bounds['daily_max'], $at);
+    }
+
+    /**
+     * Shared per-transaction (min/max) and daily-max enforcement for both
+     * directions. The min/max/dailyMax rules are the matched WalletLimit rows for
+     * debit (so the thrown exception can cite the exact row) and null for credit,
+     * which is config-only with no DB row. $debit selects which daily counter the
+     * projection is checked against.
+     */
+    protected function enforceBounds(Wallet $wallet, int $magnitude, bool $debit, ?int $min, ?int $max, ?int $dailyMax, CarbonInterface $at, ?WalletLimit $minRule = null, ?WalletLimit $maxRule = null, ?WalletLimit $dailyMaxRule = null): void
+    {
+        if ($min !== null && $magnitude < $min) {
+            $this->breachTransaction($wallet, $magnitude, 'min', $minRule);
         }
-        if ($bounds['max'] !== null && $magnitude > $bounds['max']) {
-            $this->breachTransaction($wallet, $magnitude, 'max', null);
+        if ($max !== null && $magnitude > $max) {
+            $this->breachTransaction($wallet, $magnitude, 'max', $maxRule);
         }
 
-        if ($bounds['daily_min'] !== null) {
-            throw InvalidOperationException::unsupportedDailyMinimum($wallet->currency, 'credit');
-        }
-
-        $current = $this->usage->total($wallet, false);
+        $current = $this->usage->total($wallet, $debit, $at);
         $projected = $current + $magnitude;
 
-        if ($bounds['daily_max'] !== null && $projected > $bounds['daily_max']) {
-            $this->breachDaily($wallet, $magnitude, $current, 'max', null);
+        if ($dailyMax !== null && $projected > $dailyMax) {
+            $this->breachDaily($wallet, $magnitude, $current, 'max', $dailyMaxRule);
         }
     }
 
@@ -438,6 +536,27 @@ class WalletManager
      | ---------------------------------------------------------------------- */
 
     /**
+     * The configured Wallet model class (host apps may bind a subclass via
+     * config('wallet.models.wallet')).
+     *
+     * @return class-string<Wallet>
+     */
+    protected function walletModel(): string
+    {
+        return config('wallet.models.wallet', Wallet::class);
+    }
+
+    /**
+     * The configured WalletTransaction model class.
+     *
+     * @return class-string<WalletTransaction>
+     */
+    protected function transactionModel(): string
+    {
+        return config('wallet.models.transaction', WalletTransaction::class);
+    }
+
+    /**
      * Whether this wallet already has a transaction with the given reference.
      * Scoped to the wallet (the reference is unique per wallet) and resolved with
      * an existence-only query (`SELECT 1 ... LIMIT 1`) that rides the
@@ -445,10 +564,7 @@ class WalletManager
      */
     protected function referenceExists(Wallet $wallet, string $reference): bool
     {
-        /** @var class-string<WalletTransaction> $model */
-        $model = config('wallet.models.transaction', WalletTransaction::class);
-
-        return $model::query()
+        return $this->transactionModel()::query()
             ->where('wallet_id', $wallet->getKey())
             ->where('reference', $reference)
             ->exists();
@@ -462,6 +578,26 @@ class WalletManager
     {
         if ($value !== null && mb_strlen($value) > $max) {
             throw InvalidAttributeException::tooLong($attribute, $value, $max);
+        }
+    }
+
+    /**
+     * Reject an oversized `extra` JSON bag up front (a typed exception instead of
+     * letting an unbounded blob reach the JSON column). No-op for an empty bag or
+     * one that isn't JSON-encodable here — the array cast handles the latter.
+     *
+     * @param  array<string, mixed>  $extra
+     */
+    protected function guardExtra(array $extra): void
+    {
+        if ($extra === []) {
+            return;
+        }
+
+        $encoded = json_encode($extra);
+
+        if ($encoded !== false && mb_strlen($encoded) > static::EXTRA_MAX_LENGTH) {
+            throw InvalidAttributeException::tooLong('extra', $encoded, static::EXTRA_MAX_LENGTH);
         }
     }
 
@@ -506,6 +642,6 @@ class WalletManager
             return 1;
         }
 
-        return max(1, (int) config('wallet.transaction_attempts', 1));
+        return max(1, (int) config('wallet.transaction_attempts', 3));
     }
 }

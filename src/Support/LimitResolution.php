@@ -11,7 +11,7 @@ use Alifaraun\Wallet\Models\WalletLimit;
  */
 class LimitResolution
 {
-    public function __construct(public readonly ?int $min = null, public readonly ?int $max = null, public readonly ?int $dailyMin = null, public readonly ?int $dailyMax = null, public readonly ?WalletLimit $minRule = null, public readonly ?WalletLimit $maxRule = null, public readonly ?WalletLimit $dailyMinRule = null, public readonly ?WalletLimit $dailyMaxRule = null) {}
+    public function __construct(public readonly ?int $min = null, public readonly ?int $max = null, public readonly ?int $dailyMax = null, public readonly ?WalletLimit $minRule = null, public readonly ?WalletLimit $maxRule = null, public readonly ?WalletLimit $dailyMaxRule = null) {}
 
     public static function unlimited(): self
     {

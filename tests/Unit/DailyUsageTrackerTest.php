@@ -35,6 +35,23 @@ class DailyUsageTrackerTest extends TestCase
         $this->assertSame(0, $tracker->total($wallet, false));
     }
 
+    public function test_counter_honors_the_passed_instant_so_read_and_write_share_a_day(): void
+    {
+        // The manager captures one instant per movement and passes it to both
+        // total() (enforcement read) and record() (usage write), so a midnight tick
+        // mid-transaction can't split them across two days. A record() pinned to
+        // "yesterday" must be invisible to a default ("today") read, and visible to
+        // a read pinned to that same instant.
+        $tracker = new CounterTableUsage;
+        $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
+
+        $yesterday = Carbon::now()->subDay();
+        $tracker->record($wallet, true, 1234, $yesterday);
+
+        $this->assertSame(1234, $tracker->total($wallet, true, $yesterday)); // same instant
+        $this->assertSame(0, $tracker->total($wallet, true));                // today: separate window
+    }
+
     public function test_manager_maintains_the_counter_table(): void
     {
         $wallet = $this->wallet();
@@ -73,7 +90,6 @@ class DailyUsageTrackerTest extends TestCase
         WalletLimit::create([
             'wallet_id' => $wallet->getKey(),
             'currency' => 'USD',
-            'type' => null,
             'daily_max_amount' => 100.00,
         ]);
 

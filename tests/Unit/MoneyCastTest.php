@@ -42,6 +42,25 @@ class MoneyCastTest extends TestCase
         Money::toMinor(1e30, 'USD');
     }
 
+    public function test_amount_beyond_the_exact_float_range_is_rejected(): void
+    {
+        // Beyond 2**53 minor units a float can no longer represent every integer
+        // exactly, so the value is rejected rather than stored imprecisely. Use a
+        // 0-decimal currency so minor == major and the boundary is unambiguous.
+        config()->set('wallet.currencies.JPY', ['decimals' => 0, 'symbol' => '¥']);
+
+        $this->expectException(InvalidAmountException::class);
+        Money::toMinor(Money::MAX_SAFE_MINOR * 2.0, 'JPY'); // 2**54, exact and clearly over
+    }
+
+    public function test_amount_at_the_exact_float_boundary_is_accepted(): void
+    {
+        // 2**53 minor units exactly is still representable, so it is allowed.
+        config()->set('wallet.currencies.JPY', ['decimals' => 0, 'symbol' => '¥']);
+
+        $this->assertSame(Money::MAX_SAFE_MINOR, Money::toMinor((float) Money::MAX_SAFE_MINOR, 'JPY'));
+    }
+
     public function test_zero_decimal_currency_is_exact(): void
     {
         // A 0-decimal currency: minor unit == major unit.

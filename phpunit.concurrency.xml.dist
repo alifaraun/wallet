@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Real-concurrency suite: spawns separate OS processes against a real MySQL
+    server to exercise lockForUpdate() under actual cross-connection contention.
+    Deliberately kept out of phpunit.xml.dist (and therefore out of CI, which has
+    no MySQL service) since it requires a reachable local MySQL server. Run with:
+
+        vendor/bin/phpunit -c phpunit.concurrency.xml
+
+    Connection defaults to 127.0.0.1:3306, root/password, database
+    wallet_concurrency_test (created automatically if missing). Override via
+    WALLET_CONCURRENCY_DB_HOST / _PORT / _DATABASE / _USERNAME / _PASSWORD.
+-->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         failOnRisky="true"
+         failOnWarning="true">
+    <testsuites>
+        <testsuite name="Concurrency">
+            <directory suffix="ConcurrencyTest.php">tests/Concurrency</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+</phpunit>

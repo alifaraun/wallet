@@ -68,6 +68,43 @@ class ModelSafetyTest extends TestCase
         ]);
     }
 
+    public function test_wallet_editable_fields_can_be_updated_after_creation(): void
+    {
+        $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD', minBalance: 0.0);
+
+        $wallet->update([
+            'name' => 'Renamed',
+            'min_balance' => -50.00,
+            'is_active' => false,
+            'extra' => ['note' => 'updated'],
+        ]);
+
+        $wallet->refresh();
+        $this->assertSame('Renamed', $wallet->name);
+        $this->assertSame(-50.0, $wallet->min_balance);
+        $this->assertFalse($wallet->is_active);
+        $this->assertSame(['note' => 'updated'], $wallet->extra);
+    }
+
+    public function test_wallet_identity_fields_are_not_mass_assignable(): void
+    {
+        $wallet = $this->manager()->createWallet($this->makeHolder(), 'USD');
+        $this->manager()->credit($wallet, 25.00);
+
+        $originalRef = $wallet->ref;
+
+        $wallet->update([
+            'ref' => 'tampered-ref',
+            'currency' => 'EUR',
+            'balance' => 999.99,
+        ]);
+
+        $wallet->refresh();
+        $this->assertSame($originalRef, $wallet->ref);
+        $this->assertSame('USD', $wallet->currency);
+        $this->assertSame(25.0, $wallet->balance);
+    }
+
     public function test_deleting_a_wallet_with_history_is_refused_by_the_database(): void
     {
         // A raw/bulk wallet delete bypasses the model immutability guard, but the

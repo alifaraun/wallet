@@ -13,17 +13,14 @@ return new class extends Migration
             $table->string('holder_type')->nullable();
             $table->foreignId('wallet_id')->nullable()->constrained('wallets')->cascadeOnDelete();
             $table->string('currency', 10);
-            $table->string('type', 50)->nullable();
             $table->bigInteger('min_amount')->nullable();
             $table->bigInteger('max_amount')->nullable();
-            $table->bigInteger('daily_min_amount')->nullable();
             $table->bigInteger('daily_max_amount')->nullable();
-            $table->unsignedInteger('priority')->default(0);
             $table->boolean('is_active')->default(true);
             $table->timestamps();
 
-            $table->index(['wallet_id', 'currency', 'type']);
-            $table->index(['holder_type', 'currency', 'type']);
+            $table->index(['wallet_id', 'currency']);
+            $table->index(['holder_type', 'currency']);
         });
     }
 
