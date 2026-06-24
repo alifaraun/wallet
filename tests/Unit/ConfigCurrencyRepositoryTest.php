@@ -5,6 +5,7 @@ namespace Alifaraun\Wallet\Tests\Unit;
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
 use Alifaraun\Wallet\Exceptions\UnknownCurrencyException;
 use Alifaraun\Wallet\Repositories\ConfigCurrencyRepository;
+use Alifaraun\Wallet\Support\Money;
 use Alifaraun\Wallet\Tests\TestCase;
 
 class ConfigCurrencyRepositoryTest extends TestCase
@@ -69,8 +70,8 @@ class ConfigCurrencyRepositoryTest extends TestCase
 
     public function test_accepts_decimals_at_the_ceiling(): void
     {
-        config()->set('wallet.currencies.HI', ['decimals' => \Alifaraun\Wallet\Support\Money::MAX_DECIMALS, 'symbol' => 'H']);
+        config()->set('wallet.currencies.HI', ['decimals' => Money::MAX_DECIMALS, 'symbol' => 'H']);
 
-        $this->assertSame(\Alifaraun\Wallet\Support\Money::MAX_DECIMALS, $this->repo()->decimals('HI'));
+        $this->assertSame(Money::MAX_DECIMALS, $this->repo()->decimals('HI'));
     }
 }

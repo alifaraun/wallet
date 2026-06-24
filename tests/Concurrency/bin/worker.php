@@ -39,14 +39,14 @@ try {
         'credit' => runCredit($manager, $payload),
         'debit' => runDebit($manager, $payload),
         'transfer' => runTransfer($manager, $payload),
-        default => throw new \InvalidArgumentException("Unknown worker action: {$payload['action']}"),
+        default => throw new InvalidArgumentException("Unknown worker action: {$payload['action']}"),
     };
 
     fwrite(STDOUT, json_encode(['ok' => true] + $result));
-} catch (\Throwable $e) {
+} catch (Throwable $e) {
     fwrite(STDOUT, json_encode([
         'ok' => false,
-        'exception' => (new \ReflectionClass($e))->getShortName(),
+        'exception' => (new ReflectionClass($e))->getShortName(),
         'exception_class' => $e::class,
         'message' => $e->getMessage(),
     ]));

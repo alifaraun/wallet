@@ -45,14 +45,12 @@
     },
     "scripts": {
         "test": "phpunit",
+        "test:concurrency": "phpunit -c phpunit.concurrency.xml",
         "analyse": "phpstan analyse --memory-limit=1G",
         "format": "pint"
     },
     "config": {
-        "sort-packages": true,
-        "audit": {
-            "ignore": ["PKSA-m5cs-t1y6-qpcs", "PKSA-3r5d-mb8f-1qw9", "PKSA-mdq4-51ck-6kdq", "PKSA-8qx3-n5y5-vvnd", "PKSA-w7xr-vk7n-rstm"]
-        }
+        "sort-packages": true
     },
     "minimum-stability": "stable",
     "prefer-stable": true
