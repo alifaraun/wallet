@@ -16,6 +16,8 @@ return new class extends Migration
             $table->string('currency', 10);
             $table->bigInteger('balance')->default(0);
             $table->bigInteger('min_balance')->default(0);
+            $table->bigInteger('low_balance_threshold')->nullable();
+            $table->string('low_balance_mode', 10)->nullable();
             $table->boolean('is_active')->default(true);
             $table->json('extra')->nullable();
             $table->timestamps();

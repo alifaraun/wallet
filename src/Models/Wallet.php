@@ -3,6 +3,7 @@
 namespace Alifaraun\Wallet\Models;
 
 use Alifaraun\Wallet\Casts\MoneyCast;
+use Alifaraun\Wallet\Enums\LowBalanceMode;
 use Alifaraun\Wallet\Exceptions\InsufficientBalanceException;
 use Alifaraun\Wallet\Exceptions\WalletNotActiveException;
 use Illuminate\Database\Eloquent\Builder;
@@ -19,6 +20,8 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  * @property string $currency
  * @property float $balance
  * @property float $min_balance
+ * @property float|null $low_balance_threshold
+ * @property LowBalanceMode|null $low_balance_mode
  * @property bool $is_active
  * @property array<string, mixed>|null $extra
  */
@@ -29,15 +32,17 @@ class Wallet extends Model
     // mass-assignable from request input (repointing a wallet's holder, or
     // changing its currency, would reinterpret the stored minor-unit integer at
     // a different precision and silently corrupt the balance; ref is the
-    // wallet's stable identity key). name, min_balance, is_active and extra are
-    // editable post-creation via $wallet->update([...]).
+    // wallet's stable identity key). The rest are editable post-creation via
+    // $wallet->update([...]).
     protected $fillable = [
-        'name', 'min_balance', 'is_active', 'extra',
+        'name', 'min_balance', 'low_balance_threshold', 'low_balance_mode', 'is_active', 'extra',
     ];
 
     protected $casts = [
         'balance' => MoneyCast::class,
         'min_balance' => MoneyCast::class,
+        'low_balance_threshold' => MoneyCast::class,
+        'low_balance_mode' => LowBalanceMode::class,
         'is_active' => 'boolean',
         'extra' => 'array',
     ];
@@ -94,6 +99,37 @@ class Wallet extends Model
     public function setMinBalanceMinor(int $minor): static
     {
         return $this->writeMinor('min_balance', $minor);
+    }
+
+    /**
+     * Raw minor-unit threshold, or null when the warning is disabled for this
+     * wallet. Unlike balance/min_balance, null is a meaningful distinct value
+     * here (not 0), so this doesn't go through readMinor()'s null->0 coercion.
+     */
+    public function lowBalanceThresholdMinor(): ?int
+    {
+        $value = $this->attributes['low_balance_threshold'] ?? null;
+
+        return $value === null ? null : (int) $value;
+    }
+
+    public function setLowBalanceThresholdMinor(?int $minor): static
+    {
+        $this->attributes['low_balance_threshold'] = $minor;
+        unset($this->classCastCache['low_balance_threshold']);
+
+        return $this;
+    }
+
+    /**
+     * This wallet's effective warning mode: its own column, or
+     * config('wallet.low_balance.default_mode') when unset.
+     */
+    public function lowBalanceMode(): LowBalanceMode
+    {
+        return $this->low_balance_mode
+            ?? LowBalanceMode::tryFrom((string) config('wallet.low_balance.default_mode', LowBalanceMode::ONCE->value))
+            ?? LowBalanceMode::ONCE;
     }
 
     /**

@@ -5,8 +5,10 @@ namespace Alifaraun\Wallet;
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
 use Alifaraun\Wallet\Contracts\DailyUsageTracker;
 use Alifaraun\Wallet\Contracts\LimitResolver;
+use Alifaraun\Wallet\Enums\LowBalanceMode;
 use Alifaraun\Wallet\Enums\TransactionType;
 use Alifaraun\Wallet\Events\LimitBreached;
+use Alifaraun\Wallet\Events\LowBalanceWarning;
 use Alifaraun\Wallet\Events\TransactionRecorded;
 use Alifaraun\Wallet\Events\WalletCreated;
 use Alifaraun\Wallet\Exceptions\CurrencyMismatchException;
@@ -79,7 +81,7 @@ class WalletManager
      | Wallet creation
      | ---------------------------------------------------------------------- */
 
-    public function createWallet(Model $holder, ?string $currency = null, ?string $name = null, float $minBalance = 0.0, ?string $ref = null, array $extra = []): Wallet
+    public function createWallet(Model $holder, ?string $currency = null, ?string $name = null, float $minBalance = 0.0, ?string $ref = null, array $extra = [], int|float|string|null $lowBalanceThreshold = null, string|LowBalanceMode|null $lowBalanceMode = null): Wallet
     {
         $currency = static::resolveCurrency($currency);
 
@@ -98,6 +100,14 @@ class WalletManager
         // INF/NAN floor would be silently cast to 0 minor units.
         if (!is_finite($minBalance)) {
             throw InvalidAmountException::notFinite($minBalance);
+        }
+
+        // The warning threshold is a plain magnitude (no overdraft-style sign
+        // meaning), but null (disabled) must stay distinguishable from 0 (warn
+        // at-or-below zero balance) — so this is validated/converted separately
+        // from validateAmount(), which rejects null outright.
+        if ($lowBalanceThreshold !== null && !is_finite((float) $lowBalanceThreshold)) {
+            throw InvalidAmountException::notFinite((float) $lowBalanceThreshold);
         }
 
         // Idempotent fetch-or-create: if a wallet for this (holder, currency)
@@ -121,9 +131,14 @@ class WalletManager
                 'currency' => $currency,
                 'is_active' => true,
                 'extra' => $extra ?: null,
+                // The model's native enum cast validates a raw string against
+                // LowBalanceMode on write (PHP's ValueError on a typo), same as
+                // assigning it directly via $wallet->low_balance_mode.
+                'low_balance_mode' => $lowBalanceMode,
             ]);
             $wallet->setBalanceMinor(0);
             $wallet->setMinBalanceMinor(Money::toMinor($minBalance, $currency));
+            $wallet->setLowBalanceThresholdMinor($lowBalanceThreshold !== null ? Money::toMinor($lowBalanceThreshold, $currency) : null);
             $wallet->save();
         } catch (QueryException $e) {
             // Lost a race against a concurrent create; return the winner.
@@ -350,8 +365,60 @@ class WalletManager
 
             TransactionRecorded::dispatch($txn, $locked);
 
+            // $debit is exactly "this movement decreases balance" (a debit's
+            // signedMinor is always strictly negative; a credit's is always >= 0,
+            // fee can't exceed amount — enforced above), so it's the correct,
+            // name-agnostic gate here. Keying off operation type instead would be
+            // wrong: refund() is a credit-direction movement despite its name, and
+            // reverse() can be either direction depending on what it undoes.
+            if ($debit) {
+                $this->maybeWarnLowBalance($locked, $txn);
+            }
+
             return $txn;
         }, $this->attempts());
+    }
+
+    /**
+     * Fire LowBalanceWarning when this movement leaves the wallet at or below
+     * its configured threshold. Both modes are derived purely from this single
+     * movement's own balance_before/balance_after (already computed above) and
+     * the wallet's threshold — no extra "already warned" state to store or race
+     * on: 'once' re-arms for free the next time balance recovers above the
+     * threshold and crosses below it again, because the ledger itself is the
+     * source of truth for "before".
+     */
+    protected function maybeWarnLowBalance(Wallet $wallet, WalletTransaction $txn): void
+    {
+        $thresholdMinor = $wallet->lowBalanceThresholdMinor();
+
+        if ($thresholdMinor === null) {
+            return;
+        }
+
+        $balanceAfterMinor = (int) $txn->getRawOriginal('balance_after');
+
+        if ($balanceAfterMinor > $thresholdMinor) {
+            return;
+        }
+
+        $balanceBeforeMinor = (int) $txn->getRawOriginal('balance_before');
+        $mode = $wallet->lowBalanceMode();
+
+        if ($mode === LowBalanceMode::ONCE && $balanceBeforeMinor <= $thresholdMinor) {
+            return;
+        }
+
+        $currency = $wallet->currency;
+
+        LowBalanceWarning::dispatch(
+            $wallet,
+            $txn,
+            Money::toMajor($thresholdMinor, $currency),
+            Money::toMajor($balanceBeforeMinor, $currency),
+            Money::toMajor($balanceAfterMinor, $currency),
+            $mode,
+        );
     }
 
     protected function writeTransaction(Wallet $wallet, bool $debit, int $amountMinor, int $feeMinor, int $signedMinor, string|\BackedEnum $type, ?Model $operation, ?Model $causer, ?string $description, ?string $reference, array $extra): WalletTransaction

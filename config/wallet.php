@@ -164,4 +164,21 @@ return [
     // Timezone used for the calendar-day boundary of daily limits.
     'daily_window_timezone' => env('WALLET_DAILY_TIMEZONE', config('app.timezone', 'UTC')),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Low balance warning
+    |--------------------------------------------------------------------------
+    |
+    | Each wallet may set its own `low_balance_threshold` (null = disabled, the
+    | default) and `low_balance_mode`. A wallet with no mode of its own falls
+    | back to this default. 'once' fires only when balance crosses below the
+    | threshold; 'always' fires on every balance-decreasing movement while
+    | balance stays at or below it.
+    |
+    */
+
+    'low_balance' => [
+        'default_mode' => env('WALLET_LOW_BALANCE_DEFAULT_MODE', 'once'),
+    ],
+
 ];

@@ -142,7 +142,7 @@ $reseller->walletOrCreate('USD'); // Wallet — fetches or creates (idempotent)
 $reseller->walletOrCreate();      // currency omitted -> config('wallet.default_currency')
 ```
 
-> `walletOrCreate()` / `createWallet()` are idempotent **fetch**-or-create: if a wallet for that `(holder, currency)` already exists it's returned as-is. The `name`, `minBalance`, `extra`, and `ref` arguments apply **only when a new wallet is created** — they never update an existing one. `name`, `min_balance`, `is_active` and `extra` can be changed afterwards directly on the wallet (`$wallet->update([...])`); `ref`, `currency` and `balance` are the wallet's immutable identity/ledger fields and cannot be mass-assigned.
+> `walletOrCreate()` / `createWallet()` are idempotent **fetch**-or-create: if a wallet for that `(holder, currency)` already exists it's returned as-is. The `name`, `minBalance`, `extra`, `ref`, `lowBalanceThreshold` and `lowBalanceMode` arguments apply **only when a new wallet is created** — they never update an existing one. `name`, `min_balance`, `low_balance_threshold`, `low_balance_mode`, `is_active` and `extra` can be changed afterwards directly on the wallet (`$wallet->update([...])`); `ref`, `currency` and `balance` are the wallet's immutable identity/ledger fields and cannot be mass-assigned.
 
 Currency codes are case-insensitive here too (`'usd'` resolves the same wallet), and the currency is optional everywhere it's accepted — leave it out to use `config('wallet.default_currency')`. That config key has **no default** and must be set (via `WALLET_DEFAULT_CURRENCY` or directly in `config/wallet.php`); omitting a currency while it is unset throws `MissingDefaultCurrencyException`.
 
@@ -342,6 +342,34 @@ Wallet::debit($line, 200.00); // throws InsufficientBalanceException (would be -
 
 ---
 
+## Low balance warning
+
+Each wallet may set a `low_balance_threshold` (major-unit amount; `null` — the default — disables the feature entirely) and a `low_balance_mode`:
+
+- `once` (the default) — fires only when balance **crosses** from above the threshold to at-or-below it. Re-arms automatically once balance recovers back above the threshold.
+- `always` — fires on **every** balance-decreasing movement while balance stays at or below the threshold, crossing or not.
+
+```php
+$wallet = $reseller->walletOrCreate(currency: 'USD', lowBalanceThreshold: 50.00, lowBalanceMode: 'once');
+
+// or post-creation:
+$wallet->update(['low_balance_threshold' => 50.00, 'low_balance_mode' => 'always']);
+```
+
+A wallet with no `low_balance_mode` of its own falls back to `config('wallet.low_balance.default_mode')` (default `'once'`).
+
+Only **balance-decreasing** movements can fire it — `debit`, the `transfer_out` leg, and a `reverse()` that undoes a credit. A `credit`, `refund`, the `transfer_in` leg, and a `reverse()` that undoes a debit never fire it, even if the resulting balance is still at or below the threshold: those movements only ever move balance *up*. There is no extra "already warned" state to track — both modes are derived purely from the movement's own `balance_before`/`balance_after` (already recorded on every transaction) compared against the threshold, so concurrent movements on the same wallet are serialized by the same row lock that protects every other rule in the pipeline, and `LowBalanceWarning` is dispatched after commit like `TransactionRecorded` — see [Events](#events).
+
+```php
+use Alifaraun\Wallet\Events\LowBalanceWarning;
+
+Event::listen(LowBalanceWarning::class, function (LowBalanceWarning $event) {
+    $event->wallet->holder->notify(new WalletRunningLow($event->wallet, $event->balanceAfter, $event->threshold));
+});
+```
+
+---
+
 ## Reference uniqueness
 
 Pass a `reference` to give `credit`/`debit`/`refund`/`transfer` a stable, deduplicated key. A reference is **unique per wallet**: reusing one on the same wallet is rejected with a `DuplicateReferenceException` instead of moving money twice (for `transfer`, the reference keys both legs, so a replay is rejected at the sender and the whole transfer rolls back):
@@ -399,12 +427,13 @@ try {
 
 ## Events
 
-The package sends no notifications; it fires events you listen to. `WalletCreated` and `TransactionRecorded` are **dispatched after commit**, so listeners never act on a rolled-back movement.
+The package sends no notifications; it fires events you listen to. `WalletCreated`, `TransactionRecorded` and `LowBalanceWarning` are **dispatched after commit**, so listeners never act on a rolled-back movement.
 
 | Event | When | Payload |
 | --- | --- | --- |
 | `WalletCreated` | a wallet is created | `$wallet` |
 | `TransactionRecorded` | a movement commits | `$transaction`, `$wallet` |
+| `LowBalanceWarning` | a balance-decreasing movement commits leaving balance at/below `low_balance_threshold` | `$wallet`, `$transaction`, `$threshold`, `$balanceBefore`, `$balanceAfter`, `$mode` |
 | `LimitBreached` | just before a limit exception throws | `$wallet`, `$exception` |
 
 ```php
@@ -468,6 +497,11 @@ return [
     'ref_prefix' => env('WALLET_REF_PREFIX', 'wlt_'),                     // wallet refs
     'transaction_ref_prefix' => env('WALLET_TRANSACTION_REF_PREFIX', 'txn_'), // auto transaction refs
     'daily_window_timezone' => env('WALLET_DAILY_TIMEZONE', config('app.timezone', 'UTC')),
+
+    // Fallback for wallets with no low_balance_mode column of their own.
+    'low_balance' => [
+        'default_mode' => env('WALLET_LOW_BALANCE_DEFAULT_MODE', 'once'),
+    ],
 ];
 ```
 
@@ -545,7 +579,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 
 | Table | Purpose |
 | --- | --- |
-| `wallets` | one balance per `(holder, currency)`; `min_balance`, `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
+| `wallets` | one balance per `(holder, currency)`; `min_balance`, `low_balance_threshold`/`low_balance_mode` (nullable), `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
 | `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)`; `wallet_id` FK is `ON DELETE RESTRICT` |
 | `wallet_limits` | debit limit rules (scope + currency); per-transaction and daily maximums are enforced |
 | `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks; `wallet_id` FK is `ON DELETE RESTRICT` |

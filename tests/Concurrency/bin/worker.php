@@ -10,9 +10,11 @@
  * propagate.
  */
 
+use Alifaraun\Wallet\Events\LowBalanceWarning;
 use Alifaraun\Wallet\Models\Wallet;
 use Alifaraun\Wallet\Tests\Concurrency\ConcurrencyWorkerHarness;
 use Alifaraun\Wallet\WalletManager;
+use Illuminate\Support\Facades\Event;
 
 require __DIR__.'/../../../vendor/autoload.php';
 
@@ -39,6 +41,7 @@ try {
         'credit' => runCredit($manager, $payload),
         'debit' => runDebit($manager, $payload),
         'transfer' => runTransfer($manager, $payload),
+        'low_balance_debit' => runLowBalanceDebit($manager, $payload),
         default => throw new InvalidArgumentException("Unknown worker action: {$payload['action']}"),
     };
 
@@ -78,4 +81,22 @@ function runTransfer(WalletManager $manager, array $payload): array
     [$debit, $credit] = $manager->transfer($from, $to, (float) $payload['amount'], reference: $payload['reference'] ?? null);
 
     return ['debit_transaction_id' => $debit->getKey(), 'credit_transaction_id' => $credit->getKey()];
+}
+
+/**
+ * Same as runDebit(), but also counts how many times LowBalanceWarning fired
+ * for this worker's own debit — observed in-process via Event::listen(), since
+ * the event never crosses the OS-process boundary back to the parent test.
+ */
+function runLowBalanceDebit(WalletManager $manager, array $payload): array
+{
+    $fired = 0;
+    Event::listen(LowBalanceWarning::class, function () use (&$fired) {
+        $fired++;
+    });
+
+    $wallet = Wallet::query()->findOrFail($payload['wallet_id']);
+    $txn = $manager->debit($wallet, (float) $payload['amount'], reference: $payload['reference'] ?? null);
+
+    return ['transaction_id' => $txn->getKey(), 'low_balance_fired' => $fired];
 }

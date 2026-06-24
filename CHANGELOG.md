@@ -59,6 +59,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unique constraint, so the global/holder-type tiers can't be constrained that way without sentinel values
   in place of `NULL`); enforced at the model level via `creating`/`updating` events instead, which is an
   acceptable gap for these low-frequency admin-managed rows.
+- **Low balance warning.** Wallets gain a nullable `low_balance_threshold` (disabled by default) and
+  `low_balance_mode` (`'once'` or `'always'`, falling back to `config('wallet.low_balance.default_mode')`
+  when unset). The new `LowBalanceWarning` event fires after commit (same guarantee as
+  `TransactionRecorded`) whenever a balance-decreasing movement — `debit`, the `transfer_out` leg, or a
+  `reverse()` that undoes a credit — leaves the wallet at or below its threshold. `once` fires only on the
+  crossing itself (re-arming once balance recovers above the threshold); `always` fires on every qualifying
+  movement. Both modes are derived purely from that single movement's own `balance_before`/`balance_after`
+  — no extra "already warned" state to store or race on. `createWallet()`/`walletOrCreate()` accept the new
+  `lowBalanceThreshold`/`lowBalanceMode` parameters; both are also editable post-creation via
+  `$wallet->update([...])`.
 
 ### Changed
 
