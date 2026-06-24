@@ -5,6 +5,7 @@ namespace Alifaraun\Wallet\Repositories;
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
 use Alifaraun\Wallet\Exceptions\UnknownCurrencyException;
 use Alifaraun\Wallet\Models\Currency;
+use Alifaraun\Wallet\Support\Money;
 use Illuminate\Support\Str;
 
 /**
@@ -29,7 +30,20 @@ class EloquentCurrencyRepository implements CurrencyRepository
 
     public function decimals(string $code): int
     {
-        return (int) $this->getOrFail($code)->decimals;
+        $decimals = (int) $this->getOrFail($code)->decimals;
+
+        // Reject a precision too high to represent exactly on the float boundary
+        // (see Money::MAX_DECIMALS) instead of corrupting amounts later.
+        if ($decimals < 0 || $decimals > Money::MAX_DECIMALS) {
+            throw new \RuntimeException(sprintf(
+                'Currency "%s" is misconfigured: "decimals" must be between 0 and %d, got %d.',
+                $this->normalize($code),
+                Money::MAX_DECIMALS,
+                $decimals
+            ));
+        }
+
+        return $decimals;
     }
 
     public function symbol(string $code): string

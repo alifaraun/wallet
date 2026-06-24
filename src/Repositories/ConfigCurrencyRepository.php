@@ -4,6 +4,7 @@ namespace Alifaraun\Wallet\Repositories;
 
 use Alifaraun\Wallet\Contracts\CurrencyRepository;
 use Alifaraun\Wallet\Exceptions\UnknownCurrencyException;
+use Alifaraun\Wallet\Support\Money;
 use Illuminate\Support\Str;
 
 /**
@@ -23,11 +24,15 @@ class ConfigCurrencyRepository implements CurrencyRepository
 
         // Fail loudly on a malformed entry rather than letting `(int) null` become
         // 0 (or a negative/float silently flip the minor-unit conversion), which
-        // would corrupt every amount in that currency by a factor of 10+.
-        if (!is_numeric($decimals) || (int) $decimals != $decimals || (int) $decimals < 0) {
+        // would corrupt every amount in that currency by a factor of 10+. The upper
+        // bound (Money::MAX_DECIMALS) rejects precisions too high to represent
+        // exactly on the float boundary, instead of letting normal amounts overflow
+        // the safe-integer range one transaction at a time.
+        if (!is_numeric($decimals) || (int) $decimals != $decimals || (int) $decimals < 0 || (int) $decimals > Money::MAX_DECIMALS) {
             throw new \RuntimeException(sprintf(
-                'Currency "%s" is misconfigured: "decimals" must be a non-negative integer, got %s.',
+                'Currency "%s" is misconfigured: "decimals" must be an integer between 0 and %d, got %s.',
                 $this->normalize($code),
+                Money::MAX_DECIMALS,
                 var_export($decimals, true)
             ));
         }

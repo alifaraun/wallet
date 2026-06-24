@@ -16,12 +16,13 @@ return [
     |--------------------------------------------------------------------------
     |
     | Passed to DB::transaction($callback, $attempts). Laravel auto-retries the
-    | whole closure on deadlock / lock-wait. Bump to 3-5 under heavy contention
-    | on hot wallets.
+    | whole closure on deadlock / lock-wait (a retry is safe: the whole movement
+    | rolls back first, so nothing is double-applied). Defaults to 3; raise to 5+
+    | under heavy contention on hot wallets, or set 1 to disable retries.
     |
     */
 
-    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 1),
+    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 3),
 
     /*
     |--------------------------------------------------------------------------

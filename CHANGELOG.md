@@ -34,8 +34,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `transfer()` now accepts an optional `reference` (idempotency key). It keys both legs, so a replayed
   transfer is rejected at the sender with `DuplicateReferenceException` and the whole transfer rolls back
   instead of moving money twice.
-- `Money::toMinor()` now rejects amounts that would overflow the integer minor-unit range with
-  `InvalidAmountException` instead of silently wrapping/zeroing at the float→int cast.
+- `Money::toMinor()` now rejects amounts beyond the **safe-integer range** (±2**53, `Money::MAX_SAFE_MINOR`)
+  with `InvalidAmountException` instead of silently wrapping/zeroing — or, between 2**53 and 2**63, storing a
+  value the float-based `MoneyCast` could no longer read back exactly. Every stored minor value (amount, fee,
+  net_amount, balance) is therefore guaranteed to round-trip through the float boundary without precision loss.
+- Currency `decimals` are now capped at `Money::MAX_DECIMALS` (15). A precision too high to represent exactly
+  on the float boundary (e.g. 18-decimal "wei"-style currencies) is rejected the moment the currency is read,
+  rather than corrupting ordinary amounts one transaction at a time. Both the config and Eloquent currency
+  repositories enforce this.
+- A movement whose **resulting balance** would leave the safe-integer range now throws
+  `InvalidAmountException::balanceOverflow()` before anything is written (applies even to `reverse()`, which
+  otherwise bypasses business rules — this is a storage-integrity guard).
+- Caller-supplied `extra` JSON bags (on wallets and transactions) are size-capped at
+  `WalletManager::EXTRA_MAX_LENGTH` (65535 encoded chars); an oversized bag throws `InvalidAttributeException`
+  up front instead of letting an unbounded blob reach the JSON column.
 - `ConfigCurrencyRepository` now validates each currency's `decimals` (non-negative integer) and throws a
   clear error on a malformed entry instead of letting `(int) null` resolve to `0` and corrupt amounts.
 - `createWallet()` now rejects a non-finite `minBalance` with `InvalidAmountException` (a negative floor is
@@ -90,6 +102,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edited post-creation via `$wallet->update([...])`.
 - The transfer `fee` is documented as charged to the sender on top of the amount (sender pays
   `amount + fee`, receiver gets `amount`); the fee leaves the system.
+- **`transaction_attempts` now defaults to `3` (was `1`).** Deadlock/lock-wait auto-retry is on out of the
+  box; a retry is safe because the whole movement rolls back first. Set `WALLET_TRANSACTION_ATTEMPTS=1` to
+  opt out, or raise it under heavy contention.
+- **Reversals no longer count toward daily usage in either direction.** A reversal is a correction, not
+  volume, and already bypasses the limits — so it now also records no daily usage (it neither inflates the
+  opposite direction nor decrements the original). Both trackers agree: `CounterTableUsage` records nothing
+  for a `reverse()`, and `LedgerSumUsage` excludes `reverse` rows from its `SUM()`. (Previously a reversal
+  recorded gross usage on the opposite direction, which could push later legitimate movements over a daily
+  maximum purely on correction volume.)
 
 - Renamed the transaction `merchant_reference` column/argument to **`reference`**, made it **non-null**
   and **unique per wallet** (`(wallet_id, reference)`). When no reference is supplied, a unique ULID is
@@ -120,7 +141,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LedgerSumUsage` now computes the daily window in the app timezone (matching how `created_at` is stored)
   instead of UTC. Under a non-UTC `app.timezone`, movements near the day boundary were misattributed and
   could slip past daily maximums; the default `CounterTableUsage` was unaffected.
-- `Money::toMinor()` overflow guard now compares against `2**63` rather than `PHP_INT_MAX` (which promotes
-  to `2**63` as a float), closing an off-by-one at the exact boundary before an unsafe `(int)` cast.
+- The daily-usage enforcement read and the usage write now share a single instant captured per movement
+  (threaded into `DailyUsageTracker::total()`/`record()`), so a wall-clock tick across midnight mid-transaction
+  can no longer split them across two calendar days and misattribute a boundary movement.
+- `Money::toMinor()`'s overflow guard was tightened from the int/BIGINT boundary (`2**63`) to the exact-float
+  boundary (`2**53`); past `2**53` a float can't represent every integer, so both the conversion and any later
+  `MoneyCast` read would lose precision. Storing only exactly-representable minor values fixes that latent
+  read-back drift.
 - `createWallet()` length-checks the `currency` code (≤ 10) up front, so an over-long code throws
   `InvalidAttributeException` instead of a raw database error.

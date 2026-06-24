@@ -14,6 +14,25 @@ use Alifaraun\Wallet\Exceptions\InvalidAmountException;
 class Money
 {
     /**
+     * Largest minor-unit magnitude the package will store. Equal to 2**53 — the
+     * point up to which every integer is exactly representable as a float, so
+     * every amount, fee, net_amount and balance can round-trip through the
+     * MoneyCast float boundary without silent precision loss. Amounts (and
+     * resulting balances) beyond this are rejected rather than stored imprecisely,
+     * even though the BIGINT columns could physically hold more (up to ~2**63).
+     */
+    public const MAX_SAFE_MINOR = 2 ** 53;
+
+    /**
+     * Hard ceiling on a currency's decimal precision. Beyond this, even a tiny
+     * major-unit amount scales past MAX_SAFE_MINOR, so the currency cannot be
+     * represented exactly by this float-boundary design (an 18-decimal "wei"-style
+     * currency, for instance, is fundamentally unsafe here). Currencies declaring
+     * more decimals are rejected at definition time with a clear error.
+     */
+    public const MAX_DECIMALS = 15;
+
+    /**
      * Optional explicit override (e.g. for use outside a Laravel container).
      * When null, the bound CurrencyRepository is resolved from the container on
      * each call so runtime re-binds (and tests) are always respected.
@@ -49,16 +68,15 @@ class Money
 
         $scaled = round($value * $factor);
 
-        // Guard the float->int boundary: casting a value outside the integer range
-        // to int is platform-defined (and would silently wrap/zero), so reject it
-        // instead of storing a corrupted balance. Compared against 2**63 (a float)
-        // rather than PHP_INT_MAX: PHP_INT_MAX promotes to 2**63 as a float, so a
-        // ">" check would let the exact boundary slip through to an unsafe cast.
-        // -2**63 == PHP_INT_MIN is exactly representable, so it stays allowed. Note
-        // that float only represents integers exactly up to ~2^53, so keep
-        // individual amounts well below that.
-        $limit = 2 ** 63;
-        if (!is_finite($scaled) || $scaled >= $limit || $scaled < -$limit) {
+        // Guard the float boundary at the exact-integer limit (2**53), not the
+        // wider int/BIGINT limit (~2**63). Past 2**53 a float can no longer
+        // represent every integer, so both the multiply above and any later
+        // MoneyCast read would silently lose precision — a corrupted balance is
+        // worse than a rejected amount. Rejecting here keeps every stored minor
+        // value exactly representable, so reads round-trip faithfully. (A
+        // non-finite $scaled — e.g. from an absurd decimals count making $factor
+        // INF — is caught by the same check.)
+        if (!is_finite($scaled) || abs($scaled) > self::MAX_SAFE_MINOR) {
             throw InvalidAmountException::overflow((float) $value);
         }
 

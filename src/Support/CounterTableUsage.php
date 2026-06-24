@@ -5,6 +5,7 @@ namespace Alifaraun\Wallet\Support;
 use Alifaraun\Wallet\Contracts\DailyUsageTracker;
 use Alifaraun\Wallet\Models\Wallet;
 use Alifaraun\Wallet\Models\WalletDailyUsage;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 
@@ -16,20 +17,21 @@ use Illuminate\Support\Carbon;
  */
 class CounterTableUsage implements DailyUsageTracker
 {
-    public function total(Wallet $wallet, bool $debit): int
+    public function total(Wallet $wallet, bool $debit, ?CarbonInterface $at = null): int
     {
-        $row = $this->rowQuery($wallet, $debit)->first();
+        $row = $this->rowQuery($wallet, $debit, $this->dateFor($at))->first();
 
         return (int) ($row?->getRawOriginal('total') ?? 0);
     }
 
-    public function record(Wallet $wallet, bool $debit, int $minorAmount): void
+    public function record(Wallet $wallet, bool $debit, int $minorAmount, ?CarbonInterface $at = null): void
     {
         $model = $this->model();
+        $date = $this->dateFor($at);
 
-        $model::scopedMutation(function () use ($model, $wallet, $debit, $minorAmount): void {
+        $model::scopedMutation(function () use ($model, $wallet, $debit, $minorAmount, $date): void {
             /** @var WalletDailyUsage|null $row */
-            $row = $this->rowQuery($wallet, $debit)
+            $row = $this->rowQuery($wallet, $debit, $date)
                 ->lockForUpdate()
                 ->first();
 
@@ -38,7 +40,7 @@ class CounterTableUsage implements DailyUsageTracker
                 $row = new $model;
                 $row->forceFill([
                     'wallet_id' => $wallet->getKey(),
-                    'usage_date' => $this->today(),
+                    'usage_date' => $date,
                     'direction' => $this->direction($debit),
                     'total' => 0,
                 ]);
@@ -50,16 +52,16 @@ class CounterTableUsage implements DailyUsageTracker
     }
 
     /**
-     * Base query for this wallet's counter row for today, in the given direction.
+     * Base query for this wallet's counter row for the given day + direction.
      * Shared by total() (read) and record() (locked read-modify-write).
      *
      * @return Builder<WalletDailyUsage>
      */
-    protected function rowQuery(Wallet $wallet, bool $debit): Builder
+    protected function rowQuery(Wallet $wallet, bool $debit, string $date): Builder
     {
         return $this->model()::query()
             ->where('wallet_id', $wallet->getKey())
-            ->where('usage_date', $this->today())
+            ->where('usage_date', $date)
             ->where('direction', $this->direction($debit));
     }
 
@@ -68,11 +70,16 @@ class CounterTableUsage implements DailyUsageTracker
         return $debit ? 'debit' : 'credit';
     }
 
-    protected function today(): string
+    /**
+     * The calendar day (in the configured daily-window timezone) for an instant,
+     * defaulting to now. Taking the instant from the caller keeps the enforcement
+     * read and the usage write on the same day across a midnight tick.
+     */
+    protected function dateFor(?CarbonInterface $at): string
     {
         $tz = config('wallet.daily_window_timezone') ?: config('app.timezone', 'UTC');
 
-        return Carbon::now($tz)->toDateString();
+        return ($at ?? Carbon::now())->copy()->setTimezone($tz)->toDateString();
     }
 
     /**

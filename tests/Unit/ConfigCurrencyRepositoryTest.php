@@ -55,4 +55,22 @@ class ConfigCurrencyRepositoryTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->repo()->decimals('NEG');
     }
+
+    public function test_throws_when_decimals_exceeds_the_safe_precision_ceiling(): void
+    {
+        // 18-decimal "wei"-style precision cannot be represented exactly on the
+        // float boundary, so it must be rejected at definition time rather than
+        // corrupting amounts one transaction at a time.
+        config()->set('wallet.currencies.ETH', ['decimals' => 18, 'symbol' => 'Ξ']);
+
+        $this->expectException(\RuntimeException::class);
+        $this->repo()->decimals('ETH');
+    }
+
+    public function test_accepts_decimals_at_the_ceiling(): void
+    {
+        config()->set('wallet.currencies.HI', ['decimals' => \Alifaraun\Wallet\Support\Money::MAX_DECIMALS, 'symbol' => 'H']);
+
+        $this->assertSame(\Alifaraun\Wallet\Support\Money::MAX_DECIMALS, $this->repo()->decimals('HI'));
+    }
 }

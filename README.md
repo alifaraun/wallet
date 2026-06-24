@@ -237,7 +237,9 @@ A reversal applies the exact opposite of the original's net amount and links bac
 
 > **`reverse()` refuses transfer legs.** A transfer is two linked rows — a `transfer_out` on the sender and a `transfer_in` on the receiver — committed atomically by `transfer()` (both or neither). `reverse()` only ever touches one wallet, so reversing a single leg would unbalance the pair; it throws `InvalidOperationException` instead. To undo a whole transfer, move the funds back with a compensating `transfer()` in the opposite direction — you control the reference, description, and causer on that correction.
 
-> A reversal is itself a movement in the opposite direction, so it counts as **gross** daily usage on that direction (e.g. reversing a debit records a credit-direction movement). It does **not** decrement the original direction's daily total — daily usage tracks volume moved, not a net.
+> **Reversing a credit whose funds were already spent can drive the balance below its floor — possibly negative.** Because `reverse()` bypasses the `min_balance` floor by design, undoing a credit after that money already left the wallet (e.g. it was debited elsewhere) leaves the balance below `min_balance`. That is intentional — the funds are genuinely owed back — but it means a reversal can park a wallet under its floor *without* an `InsufficientBalanceException`. Reconcile such wallets deliberately rather than assuming a balance can never sit below its floor.
+
+> A reversal is a **correction, not volume**, so it does **not** count toward daily usage in either direction — it neither adds to the opposite direction's total nor decrements the original's. (Both trackers agree: `CounterTableUsage` records nothing for a reversal, and `LedgerSumUsage` excludes reversal rows.) This mirrors the fact that `reverse()` bypasses the limits themselves.
 
 ---
 
@@ -257,7 +259,7 @@ You can pass amounts as `int`, `float`, or a numeric **`string`** — handy when
 Wallet::credit($wallet, '12.50');
 ```
 
-> All three input types are **rounded** to the nearest minor unit. Stored balances, counters, and ledger math stay on integers; only the conversion boundary touches `float` space. For many-decimal currencies (e.g. 6), keep individual amounts within `float`'s ~15-significant-digit exact range. An amount that is positive but smaller than one minor unit (so it would round to `0`, e.g. `0.004` USD) is **rejected** with `InvalidAmountException` rather than silently recorded as a no-op movement.
+> All three input types are **rounded** to the nearest minor unit. Stored balances, counters, and ledger math stay on integers; only the conversion boundary touches `float` space. To keep that boundary exact, **every minor-unit value — each amount, fee, and the resulting balance — must stay within ±2⁵³** (`Money::MAX_SAFE_MINOR`, ~9×10¹⁵ minor units); anything beyond is **rejected** with `InvalidAmountException` (`getReason()` names whether it was the amount or the resulting balance) rather than stored imprecisely. For the same reason a currency may declare **at most 15 decimals** (`Money::MAX_DECIMALS`): an 18-decimal "wei"-style precision can't be represented exactly by this design and is refused the moment that currency is read. An amount that is positive but smaller than one minor unit (so it would round to `0`, e.g. `0.004` USD) is also **rejected** rather than silently recorded as a no-op movement.
 
 Currency precision comes from the configured currency source. The shipped default `config('wallet.currencies')` includes a small starter set:
 
@@ -351,7 +353,7 @@ Wallet::credit($wallet, 50.00, reference: 'pay_123'); // throws DuplicateReferen
 
 The check is **independent of the causer**, so anyone reusing the reference (a retry job, then an admin) is rejected the same way. The same reference used on a *different* wallet moves money there independently. It's enforced both by an in-transaction pre-check (an existence-only query inside the wallet lock) and a unique database index `(wallet_id, reference)` as the race backstop. Catch `DuplicateReferenceException` to make a retry safe — its `getReference()` / `getWallet()` tell you what collided.
 
-Every transaction stores a non-null `reference`: when you don't pass one, the package mints a unique ULID (e.g. `txn_01j…`) so the column doubles as a stable public identifier. Movements without a caller reference each get a distinct auto-reference, so they never collide.
+Every transaction stores a non-null `reference`: when you don't pass one, the package mints a **globally unique** ULID (e.g. `txn_01j…`), so an *auto-generated* reference is safe to use as a public identifier on its own. A *caller-supplied* reference is only unique **per wallet** — the same value (`pay_123`) can legitimately exist on other wallets — so look those up by `(wallet_id, reference)`, not by `reference` alone (a bare lookup can match rows on several wallets and isn't separately indexed). Movements without a caller reference each get a distinct auto-reference, so they never collide.
 
 ---
 
@@ -366,8 +368,8 @@ All extend `Alifaraun\Wallet\Exceptions\WalletException` (which has a `context()
 | `DailyLimitExceededException` | daily window limit breached | `getBreachedBound()`, `getLimit()`, `getDailyTotal()` |
 | `CurrencyMismatchException` | cross-currency transfer | `getFromCurrency()`, `getToCurrency()` |
 | `WalletNotActiveException` | operating on an inactive wallet | `getWallet()` |
-| `InvalidAmountException` | non-positive / non-finite / non-numeric amount, an amount too large to store, or one that rounds to zero at the currency's precision | `getAttemptedAmount()`, `getReason()` |
-| `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`, `currency`) exceeds its column length | `getAttribute()`, `getMaxLength()`, `getValue()` |
+| `InvalidAmountException` | non-positive / non-finite / non-numeric amount, an amount (or resulting balance) beyond the safe integer range, or one that rounds to zero at the currency's precision | `getAttemptedAmount()`, `getReason()` |
+| `InvalidAttributeException` | a string input (`reference`, `type`, `description`, `name`, `ref`, `currency`) exceeds its column length, or an `extra` bag exceeds its size cap | `getAttribute()`, `getMaxLength()`, `getValue()` |
 | `InvalidOperationException` | an operation is semantically invalid (a same-wallet transfer, or `reverse()` on a `transfer_out`/`transfer_in` leg) | `context()` |
 | `UnknownCurrencyException` | currency not known to the source | `getCurrencyCode()` |
 | `DuplicateReferenceException` | a movement reuses a `reference` already present on that wallet | `getReference()`, `getWallet()` |
@@ -390,6 +392,8 @@ try {
 ```
 
 > For a credit limit breach, `getLimit()` is `null` (credit limits come from config, not a DB row).
+
+> **These exceptions carry sensitive financial detail** — their messages and `context()` include wallet refs/ids, attempted amounts, available balances, and floors. Log them server-side, but don't render the raw message or `context()` to end users (especially across tenants). Catch the typed exception and surface your own sanitized message.
 
 ---
 
@@ -425,8 +429,9 @@ For heavy traffic, make such listeners `ShouldQueue` so the locked transaction s
 
 ```php
 return [
-    // Retry the whole transaction on deadlock / lock-wait (raise under heavy contention).
-    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 1),
+    // Retry the whole transaction on deadlock / lock-wait. Defaults to 3 (safe:
+    // the movement fully rolls back before a retry); raise under heavy contention.
+    'transaction_attempts' => (int) env('WALLET_TRANSACTION_ATTEMPTS', 3),
 
     // Swap any model for your own subclass.
     'models' => [
@@ -525,7 +530,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 
 - **Correctness** comes from re-reading the wallet row with `lockForUpdate()` inside `DB::transaction`, then checking limits/balance, writing the ledger row, updating the balance, and recording usage — all atomically. The cache is never used for locking.
 - **Daily maximums stay O(1)** via the `wallet_daily_usage` counter (maintained inside the same transaction, so it rolls back with it).
-- **Tuning:** set `WALLET_TRANSACTION_ATTEMPTS=3` (or more) to auto-retry on deadlock/lock-wait.
+- **Tuning:** deadlock/lock-wait auto-retry is **on by default** (`WALLET_TRANSACTION_ATTEMPTS=3`); raise it (5+) under heavy contention, or set `1` to disable. A retry is safe — the whole movement rolls back before re-running.
 - **Read replicas:** the package uses your default connection; because the critical reads happen inside a transaction, Laravel routes them to the primary. Just don't serve wallets from an async replica with a non-sticky read/write split.
 - **Throughput:** writes to *different* wallets scale freely; a single hot wallet is serialized (hundreds of ops/sec range). Scale by spreading load across many wallets.
 - **Housekeeping:** `wallet_daily_usage` accrues one row per wallet per active day — prune old rows periodically.
@@ -573,7 +578,7 @@ vendor/bin/pint --test
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `UnknownCurrencyException` on `walletOrCreate()` | The currency code isn't in your source | Add it to `config('wallet.currencies')` (or your `currencies` table / custom repository) with its `decimals` and `symbol`. |
-| `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, too large to store as an integer minor unit, or smaller than one minor unit so it rounds to zero (also: a non-finite `minBalance`) | Pass a positive, finite amount within range that is at least one minor unit at the currency's precision; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
+| `InvalidAmountException` | Amount is `0`, negative, non-finite, non-numeric, beyond the safe integer range (±2⁵³), smaller than one minor unit so it rounds to zero, or the movement's **resulting balance** would exceed that range (also: a non-finite `minBalance`) | Pass a positive, finite amount within range that is at least one minor unit at the currency's precision; keep amounts and balances within ±2⁵³ minor units; a `fee` may be `0` but not negative; `minBalance` may be negative but must be finite. |
 | `InvalidAttributeException` | A `reference`/`type`/`description`/`name`/`ref`/`currency` string is longer than its column | Shorten the value (`reference` ≤ 64, `type` ≤ 50, `currency` ≤ 10, the rest ≤ 255), or widen the column and the matching `WalletManager` constant. The package validates up front so you get this instead of a DB error. |
 | `DuplicateReferenceException` | A `reference` already exists on that wallet (e.g. a replayed request) | References are unique per wallet — use a fresh one per distinct movement, or treat the exception as "already processed" and look up the existing transaction by `(wallet_id, reference)`. |
 | `InvalidOperationException` | Same-wallet transfer, or `reverse()` called on a `transfer_out`/`transfer_in` leg | Use distinct wallets for transfers; undo a transfer with a compensating `transfer()` instead of `reverse()`. |
@@ -583,6 +588,7 @@ vendor/bin/pint --test
 | `DuplicateWalletLimitException` | A `wallet_limits` row already exists for the same `(wallet_id, holder_type, currency)` scope (active or not) | Update the existing rule in place (toggle `is_active` on it) instead of creating a second row for the same scope. |
 | `MissingCurrencyContextException` when reading money fields | The query did not select the model's `currency` column | Include `currency` when partially selecting money-cast models such as wallets, transactions, or limit rows. |
 | Balance looks wrong by a factor of 10/100 | A wrong `decimals` for the currency | Minor units depend on `decimals`; correct the currency definition (changing it after data exists needs a migration of stored values). |
+| `RuntimeException: "decimals" must be … between 0 and 15` | A currency declares more than 15 decimals (e.g. 18 for wei) | This float-boundary design can't represent that precision exactly; cap the currency at ≤ 15 decimals, or model the asset in a coarser unit. |
 | Listeners didn't fire on a rolled-back movement | By design | `WalletCreated` / `TransactionRecorded` are `afterCommit`; only `LimitBreached` fires before the rollback. |
 
 ---
@@ -596,6 +602,12 @@ See [CHANGELOG.md](CHANGELOG.md).
 Pull requests are welcome. Please run `vendor/bin/phpunit`, `vendor/bin/phpstan analyse`, and `vendor/bin/pint` before submitting.
 
 ## Security
+
+### Hardening notes
+
+- **Never pipe raw request input into `$wallet->update(...)`.** `min_balance`, `is_active`, `name`, and `extra` are mass-assignable so you can edit them in trusted code — but `min_balance` is a financial control (a large negative floor is an unlimited overdraft) and `is_active` gates whether money can move. Whitelist these explicitly (`$wallet->update($request->validate([...]))` with your own rules, or set them in code) rather than passing `$request->all()`. The wallet's identity/ledger fields (`ref`, `currency`, `balance`, `holder_*`) are **not** mass-assignable and can't be tampered with this way.
+- **Exceptions carry sensitive detail.** See [Exceptions](#exceptions) — don't surface raw exception messages or `context()` to end users.
+- **The immutability guard on transaction/usage models is a developer guardrail, not a security boundary.** Integrity rests on the DB constraints and the locked transaction (see the Octane/Swoole note under [Concurrency](#concurrency--high-traffic)).
 
 If you discover a security issue, please email **ali1996426@hotmail.com** instead of using the issue tracker.
 
