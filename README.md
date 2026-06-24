@@ -286,7 +286,7 @@ Stored in the `wallet_limits` table. Resolution is **most-specific-first**:
 3. a **global** default (both null), then
 4. the `config('wallet.limits.debit')` fallback.
 
-The first tier with any matching rule wins. Within a tier, a type-specific rule and a `type = null` ("all types") rule merge per field.
+The first tier with any matching rule wins outright — tiers never blend.
 
 ```php
 use Alifaraun\Wallet\Models\WalletLimit;
@@ -294,7 +294,6 @@ use Alifaraun\Wallet\Models\WalletLimit;
 WalletLimit::create([
     'holder_type' => Reseller::class, // omit wallet_id => applies to every Reseller wallet
     'currency' => 'USD',
-    'type' => null,                   // all transaction types
     'min_amount' => 1.00,             // smallest single debit
     'max_amount' => 3000.00,          // largest single debit
     'daily_max_amount' => 50000.00,   // largest total debits per calendar day
@@ -304,6 +303,8 @@ WalletLimit::create([
 > List `currency` **before** the `*_amount` fields (as above). The amount columns are money-cast and read the row's `currency` to know the decimal precision, so a limit row whose amounts are assigned before its currency throws `MissingCurrencyContextException`.
 
 Any bound left `null` (or with no matching rule at all) means **unlimited** — never a hard `0`.
+
+Each tier allows **at most one rule per currency — active or not.** Creating a second row for the same `(wallet_id, holder_type, currency)` scope throws `DuplicateWalletLimitException`, regardless of either row's `is_active` state. To change a rule, update the existing row (and toggle `is_active` on it) rather than creating another one alongside it.
 
 ### Credit limits — config only
 
@@ -541,7 +542,7 @@ Wallet::credit($wallet, 5.00, type: MyTypes::Bonus); // a BackedEnum also works
 | --- | --- |
 | `wallets` | one balance per `(holder, currency)`; `min_balance`, `is_active`, `extra` (JSON), unique `(holder_type, holder_id, currency)` |
 | `wallet_transactions` | immutable ledger; non-null `reference` (unique per-wallet key / public id); polymorphic `operation` + `causer`; unique `(wallet_id, reference)`; `wallet_id` FK is `ON DELETE RESTRICT` |
-| `wallet_limits` | debit limit rules (scope + currency + optional type); per-transaction and daily maximums are enforced |
+| `wallet_limits` | debit limit rules (scope + currency); per-transaction and daily maximums are enforced |
 | `wallet_daily_usage` | running per-(wallet, day, direction) totals for O(1) daily checks; `wallet_id` FK is `ON DELETE RESTRICT` |
 | `currencies` | optional; publish it with `wallet-currency-migrations` only when using `EloquentCurrencyRepository` |
 
@@ -579,6 +580,7 @@ vendor/bin/pint --test
 | `WalletNotActiveException` | `is_active` is `false` on the wallet (credit/debit/transfer/refund only — `reverse` still works) | Re-activate it (`$wallet->update(['is_active' => true])`) or branch on `is_active` before moving money. |
 | `InsufficientBalanceException` | Debit would breach `min_balance` (default `0`) | Fund the wallet, lower the amount, or set a negative `min_balance` for an overdraft line. |
 | `TransactionLimitExceededException` / `DailyLimitExceededException` | A per-transaction or daily bound was hit | Inspect `getBreachedBound()` / `getLimit()`; adjust the `wallet_limits` row (debit) or `config('wallet.limits.credit')` (credit). |
+| `DuplicateWalletLimitException` | A `wallet_limits` row already exists for the same `(wallet_id, holder_type, currency)` scope (active or not) | Update the existing rule in place (toggle `is_active` on it) instead of creating a second row for the same scope. |
 | `MissingCurrencyContextException` when reading money fields | The query did not select the model's `currency` column | Include `currency` when partially selecting money-cast models such as wallets, transactions, or limit rows. |
 | Balance looks wrong by a factor of 10/100 | A wrong `decimals` for the currency | Minor units depend on `decimals`; correct the currency definition (changing it after data exists needs a migration of stored values). |
 | Listeners didn't fire on a rolled-back movement | By design | `WalletCreated` / `TransactionRecorded` are `afterCommit`; only `LimitBreached` fires before the rollback. |

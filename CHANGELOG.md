@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clear error on a malformed entry instead of letting `(int) null` resolve to `0` and corrupt amounts.
 - `createWallet()` now rejects a non-finite `minBalance` with `InvalidAmountException` (a negative floor is
   still allowed for overdraft).
+- `DuplicateWalletLimitException` — at most one `wallet_limits` row may exist per `(wallet_id, holder_type,
+  currency)` scope, active or not; creating a second row for the same scope is rejected outright instead of
+  silently resolving by insertion order. Update the existing row (and toggle `is_active` on it) instead of
+  adding another. No DB-level unique index backs this (`NULL` isn't distinct-comparable to itself in a
+  unique constraint, so the global/holder-type tiers can't be constrained that way without sentinel values
+  in place of `NULL`); enforced at the model level via `creating`/`updating` events instead, which is an
+  acceptable gap for these low-frequency admin-managed rows.
 
 ### Changed
 
@@ -59,6 +66,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidOperationException` when either was set are gone. A daily *minimum* was never enforced — only
   rejected — so it was a confusing placeholder. Per-transaction `min`/`default_min` floors and all daily
   *maximums* are unchanged. (Pre-release migration edit — no published version shipped the column.)
+- **Removed per-transaction-type scoping from debit limits.** The `wallet_limits.type` column, the
+  `LimitResolver::resolve()` `$type` parameter, and the type-specific/wildcard per-field merge are gone — a
+  debit limit rule now applies to every transaction type uniformly. The tier walk (specific wallet ->
+  holder-type default -> global default -> config fallback) is unchanged. (Pre-release migration edit — no
+  published version shipped the column.)
+- **Removed the `wallet_limits.priority` column.** It only ever broke ties between multiple active rows
+  matching the same scope, and `DuplicateWalletLimitException` now makes that impossible — at most one row
+  per `(wallet_id, holder_type, currency)` scope can exist at all, so there is never a tie to break. Rows
+  are now ordered by `id` alone (most-recently-created wins) purely as a defensive fallback in case a row
+  bypasses the model guard via a raw insert. (Pre-release migration edit — no published version shipped the
+  column.)
 - **Foreign keys on `wallet_transactions.wallet_id` and `wallet_daily_usage.wallet_id` are now
   `ON DELETE RESTRICT` (was `CASCADE`).** A DB-level cascade bypassed the model immutability guard and would
   silently wipe the ledger when a wallet was deleted. Retire wallets with `is_active = false`; a hard-delete

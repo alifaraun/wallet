@@ -73,7 +73,6 @@ class DailyUsageTrackerTest extends TestCase
         WalletLimit::create([
             'wallet_id' => $wallet->getKey(),
             'currency' => 'USD',
-            'type' => null,
             'daily_max_amount' => 100.00,
         ]);
 

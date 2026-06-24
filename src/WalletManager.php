@@ -295,7 +295,7 @@ class WalletManager
 
             if ($enforceLimits) {
                 $debit
-                    ? $this->enforceDebitLimits($locked, $magnitude, $type)
+                    ? $this->enforceDebitLimits($locked, $magnitude)
                     : $this->enforceCreditLimits($locked, $magnitude);
             }
 
@@ -378,9 +378,9 @@ class WalletManager
      | Limit enforcement
      | ---------------------------------------------------------------------- */
 
-    protected function enforceDebitLimits(Wallet $wallet, int $magnitude, string|\BackedEnum $type): void
+    protected function enforceDebitLimits(Wallet $wallet, int $magnitude): void
     {
-        $res = $this->limits->resolve($wallet, $wallet->currency, $type);
+        $res = $this->limits->resolve($wallet, $wallet->currency);
 
         $this->enforceBounds($wallet, $magnitude, true, $res->min, $res->max, $res->dailyMax, $res->minRule, $res->maxRule, $res->dailyMaxRule);
     }

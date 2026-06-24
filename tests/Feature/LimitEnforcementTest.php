@@ -24,7 +24,6 @@ class LimitEnforcementTest extends TestCase
         $limit = WalletLimit::create([
             'wallet_id' => $wallet->getKey(),
             'currency' => 'USD',
-            'type' => null,
             'max_amount' => 50.00,
         ]);
 
@@ -44,7 +43,6 @@ class LimitEnforcementTest extends TestCase
         WalletLimit::create([
             'wallet_id' => $wallet->getKey(),
             'currency' => 'USD',
-            'type' => null,
             'max_amount' => 50.00,
         ]);
 
@@ -60,7 +58,6 @@ class LimitEnforcementTest extends TestCase
         WalletLimit::create([
             'wallet_id' => $wallet->getKey(),
             'currency' => 'USD',
-            'type' => null,
             'daily_max_amount' => 100.00,
         ]);
 
