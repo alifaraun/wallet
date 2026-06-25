@@ -5,6 +5,32 @@ All notable changes to `alifaraun/wallet` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+This is a **breaking release** that moves the package to Laravel 11 only.
+
+### Changed
+
+- **BREAKING: now targets Laravel 11 / PHP 8.2+ exclusively.** Bumped `illuminate/*` to `^11.0`, `php` to
+  `^8.2`, and the dev dependencies to `orchestra/testbench` `^9.0` and `phpunit/phpunit` `^11.0`. CI runs
+  PHP 8.2–8.4 × Laravel 11.
+  - **Staying on Laravel 10?** Install the `1.0` release: `composer require alifaraun/wallet:^1.0`.
+
+### Fixed
+
+- Updated the `HasWallets::wallets()` relation PHPDoc to Laravel 11's two-parameter relation generics
+  (`MorphMany<Wallet, $this>`) so static analysis passes on Laravel 11. This was the only source change
+  needed — the package was otherwise already free of APIs deprecated or removed in Laravel 11.
+
+### Security
+
+- Removed the previous blanket `composer.json` audit-ignore list (five advisory IDs with no stated
+  reasons, several no longer matching anything). The package's runtime dependencies
+  (`illuminate/contracts|database|support|events`) carry **no** advisories. Three advisories remain
+  ignored — **only** those affecting `laravel/framework`, a dev/test-only dependency pulled in by
+  Testbench and unfixed within the Laravel 11.x line — each now documented with an explicit reason via
+  Composer's `ignore` object form. The `block-insecure` install gate stays enabled for everything else.
+
 ## [1.0.0] - 2026-06-24
 
 First public release.

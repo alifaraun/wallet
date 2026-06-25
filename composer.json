@@ -18,17 +18,17 @@
         }
     ],
     "require": {
-        "php": "^8.1",
-        "illuminate/contracts": "^10.0",
-        "illuminate/database": "^10.0",
-        "illuminate/support": "^10.0",
-        "illuminate/events": "^10.0"
+        "php": "^8.2",
+        "illuminate/contracts": "^11.0",
+        "illuminate/database": "^11.0",
+        "illuminate/support": "^11.0",
+        "illuminate/events": "^11.0"
     },
     "require-dev": {
-        "orchestra/testbench": "^8.0",
-        "phpunit/phpunit": "^10.1",
         "larastan/larastan": "^2.9",
-        "laravel/pint": "^1.13"
+        "laravel/pint": "^1.13",
+        "orchestra/testbench": "^9.0",
+        "phpunit/phpunit": "^11.0"
     },
     "autoload": {
         "psr-4": {
@@ -58,13 +58,11 @@
     "config": {
         "sort-packages": true,
         "audit": {
-            "ignore": [
-                "PKSA-m5cs-t1y6-qpcs",
-                "PKSA-3r5d-mb8f-1qw9",
-                "PKSA-mdq4-51ck-6kdq",
-                "PKSA-8qx3-n5y5-vvnd",
-                "PKSA-w7xr-vk7n-rstm"
-            ]
+            "ignore": {
+                "PKSA-m5cs-t1y6-qpcs": "laravel/framework Temporary Signed URL path confusion (GHSA-crmm-hgp2-wgrp). Dev/test-only dependency (pulled by orchestra/testbench); unfixed within the Laravel 11.x line; not part of this package's runtime deps (illuminate/contracts|database|support|events).",
+                "PKSA-3r5d-mb8f-1qw9": "laravel/framework CRLF injection in the default email validation rule (GHSA-5vg9-5847-vvmq). Dev/test-only; unfixed in 11.x; this package does not use illuminate/validation at runtime.",
+                "PKSA-mdq4-51ck-6kdq": "CVE-2026-48019 - same CRLF-in-email-rule issue (GHSA-5vg9-5847-vvmq) under a second advisory ID. Dev/test-only; unfixed in 11.x."
+            }
         }
     },
     "minimum-stability": "stable",

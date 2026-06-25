@@ -55,11 +55,14 @@ It stores money as **integer minor units**, guards every balance change with a *
 
 ## Requirements
 
-- **PHP** 8.1+ (Laravel 10 supports 8.1–8.3)
-- **Laravel** 10
+- **PHP** 8.2+
+- **Laravel** 11
 - A production database with row-level locking: **MySQL 8+**, **MariaDB 10.5+**, or **PostgreSQL 12+**
   - SQLite is fine for tests (it serializes writers globally).
 - **Holder / causer / operation key type:** numeric (auto-incrementing) by default. If those models use **UUID or ULID** keys, set `WALLET_MORPHS=uuid` (or `ulid`) **before** running the migrations — see [Configuration](#configuration).
+
+> **On Laravel 10?** Install the `1.0` release, which targets Laravel 10 / PHP 8.1+:
+> `composer require alifaraun/wallet:^1.0`.
 
 ---
 

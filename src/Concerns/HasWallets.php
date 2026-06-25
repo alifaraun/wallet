@@ -15,7 +15,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 trait HasWallets
 {
     /**
-     * @return MorphMany<Wallet>
+     * @return MorphMany<Wallet, $this>
      */
     public function wallets(): MorphMany
     {
